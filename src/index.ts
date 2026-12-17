@@ -1,43 +1,48 @@
 /**
  * opencode-messaging — cross-session communication for OpenCode 2.
  *
- * Adds tools so an agent can see, read, message, and start other sessions in
- * the same background service:
+ * Adds tools, in the `sessions` tool namespace, so an agent can see, read, and
+ * message other sessions in the same background service — and, when enabled,
+ * start and clean up sessions of its own:
  *
- *   peer_list       — enumerate other sessions (id, title, directory, agent, running)
- *   peer_read       — read a peer's recent conversation, no side effects
- *   peer_send       — deliver a message to one peer, waking it
- *   peer_broadcast  — deliver the same message to several peers at once
- *   peer_spawn      — create a session in another directory and give it work
+ *   sessions_list       — enumerate other sessions
+ *   sessions_read       — read another session's recent conversation
+ *   sessions_send       — deliver a message to another session
+ *   sessions_broadcast  — deliver the same message to several sessions
+ *   sessions_start      — start an independent top-level session   (start: true)
+ *   sessions_remove     — delete a session this one started        (start: true)
  *
- * peer_read declares the "peer_read" permission action. Every tool that sends
- * — peer_send, peer_broadcast and peer_spawn — shares the single "peer_send"
+ * sessions_read, sessions_start and sessions_remove each declare their own
+ * permission action. The two sending tools share the single "sessions_send"
  * action, mirroring how OpenCode gives edit/write/apply_patch one "edit"
  * action: denying it must deny all outbound messaging, or an agent simply
  * reaches for whichever verb was left enabled.
  *
- * Configuration (plugin options, all optional):
+ * Configuration (plugin options, all optional — passed through the `options`
+ * of this package's entry in the OpenCode config's `plugins` list):
  *
  *   accept  "same-directory" (default) | "any" | "none"
  *           which existing sessions may be messaged
- *   spawn   whether peer_spawn may create sessions (default true)
- *   fanout  maximum peer_broadcast recipients (default 10)
+ *   start   register sessions_start and sessions_remove (default false)
+ *   fanout  maximum sessions_broadcast recipients (default 10)
  *   rates   per-session send budgets, e.g. { "broadcast": { "limit": 3, "minutes": 2 } }
- *           defaults: send 20/5m, broadcast 3/2m. peer_spawn is not rate
+ *           defaults: send 20/5m, broadcast 3/2m. sessions_start is not rate
  *           limited — it creates work rather than trading messages.
  *
  * Delivery rides OpenCode's durable session inbox:
- *   "queue" (default) lands when the peer would otherwise go idle
- *   "steer" lands at the peer's next safe provider-turn boundary, mid-task
+ *   "queue" (default) lands when the session would otherwise go idle
+ *   "steer" lands at the session's next safe provider-turn boundary, mid-task
  *
- * Replies are ordinary peer_send calls in the other direction; every message
- * carries its sender's session ID so the recipient can answer.
+ * Every message carries its sender's session id and says whether an answer is
+ * wanted; replies are ordinary sessions_send calls in the other direction.
  */
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import { envelope, provenance } from "./lib/envelope.ts"
-import { ago, basename } from "./lib/format.ts"
+import { envelope, provenance, reply, type Reply } from "./lib/envelope.ts"
+import { ago, basename, where } from "./lib/format.ts"
+import { NAMESPACE, PERMISSION, TOOL, toolID, type ToolName } from "./lib/names.ts"
+import { startedBy, startedMetadata } from "./lib/ownership.ts"
 import { assertDeliverable, policy } from "./lib/policy.ts"
 import { rateLimit } from "./lib/rate.ts"
 import { render } from "./lib/transcript.ts"
@@ -47,14 +52,14 @@ import type { SenderContext, SessionLike } from "./lib/types.ts"
  * The slice of the plugin context opencode-messaging actually uses.
  *
  * The host's own `Plugin.Context` is far wider and its tool-draft generics are
- * effect-schema derived; declaring the four members this plugin touches keeps
- * our call sites checked without pretending to restate the host's API.
+ * effect-schema derived; declaring the members this plugin touches keeps our
+ * call sites checked without pretending to restate the host's API.
  */
 interface ToolDraft {
   add(tool: {
     name: string
     description: string
-    options?: { codemode?: boolean; permission?: string }
+    options?: { codemode?: boolean; namespace?: string; permission?: string }
     input: Record<string, unknown>
     execute: (input: any, context: SenderContext) => Promise<{ content: string }>
   }): void
@@ -78,14 +83,38 @@ const SERVICE = join(
 /** A broadcast recipient, or a placeholder for an id that matched no session. */
 type BroadcastTarget = SessionLike & { readonly missing?: boolean }
 
-const PEER_LIMIT = 40
+const SESSION_LIMIT = 40
 const TOTAL_CHARS = 12_000
 
-// The session list and message history are not on the plugin's session domain,
-// so those two reads go over HTTP to the same background service this plugin is
-// running inside. The registration file is written by `opencode2 serve --service`
-// and is re-read per call so a service restart does not strand the plugin.
-async function api(path: string) {
+const LIST = toolID(TOOL.list)
+const READ = toolID(TOOL.read)
+const SEND = toolID(TOOL.send)
+const BROADCAST = toolID(TOOL.broadcast)
+const START = toolID(TOOL.start)
+const REMOVE = toolID(TOOL.remove)
+
+/** Registration options for one of this plugin's tools. */
+const options = (permission?: string) => ({
+  codemode: false,
+  namespace: NAMESPACE,
+  ...(permission ? { permission } : {}),
+})
+
+const REPLY_INPUT = {
+  type: "string",
+  enum: ["requested", "optional", "none"],
+  description:
+    "Whether you want an answer. requested: you are asking something and expect a reply. none: " +
+    "an announcement or an answer that needs no response. optional (default): reply only if the " +
+    "recipient has something you need. Never request a reply to an acknowledgement.",
+}
+
+// The session list, message history, interrupt and delete are not on the
+// plugin's session domain, so they go over HTTP to the same background service
+// this plugin is running inside. The registration file is written by the
+// service and is re-read per call so a service restart does not strand the
+// plugin.
+async function api(path: string, method: "GET" | "POST" | "DELETE" = "GET") {
   const service = (() => {
     try {
       return JSON.parse(readFileSync(SERVICE, "utf8"))
@@ -95,6 +124,7 @@ async function api(path: string) {
   })()
 
   const response = await fetch(`${service.url}${path}`, {
+    method,
     headers: {
       authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString("base64")}`,
     },
@@ -103,8 +133,9 @@ async function api(path: string) {
   })
 
   if (response.status === 404) throw new Error("no such session")
-  if (!response.ok) throw new Error(`opencode service returned ${response.status} for ${path}`)
-  return response.json()
+  if (!response.ok) throw new Error(`opencode service returned ${response.status} for ${method} ${path}`)
+  const text = await response.text()
+  return text ? JSON.parse(text) : {}
 }
 
 const sessions = (): Promise<SessionLike[]> => api("/api/session").then((body) => body.data ?? [])
@@ -115,18 +146,37 @@ const running = (): Promise<Record<string, unknown>> =>
     .then((body) => body.data ?? {})
     .catch(() => ({}))
 
+/** The parts of a delivery report that differ by delivery mode and reply request. */
+function delivered(delivery: "queue" | "steer", mode: Reply) {
+  return [
+    delivery === "queue"
+      ? "It will be picked up when that session next goes idle."
+      : "It will interrupt that session at its next safe point.",
+    mode === "none"
+      ? "No reply was requested."
+      : "Any reply arrives as a message in this session — end your turn rather than waiting for it.",
+  ].join(" ")
+}
+
 export default {
   id: "opencode-messaging",
   setup: async (ctx: PluginContext) => {
+    const add =
+      (
+        name: ToolName,
+        permission: string | undefined,
+        tool: Omit<Parameters<ToolDraft["add"]>[0], "name" | "options">,
+      ) =>
+      (draft: ToolDraft) =>
+        draft.add({ ...tool, name, options: options(permission) })
+
     await ctx.tool.transform((tools: ToolDraft) => {
-      tools.add({
-        name: "peer_list",
+      add(TOOL.list, undefined, {
         description:
-          "List other OpenCode sessions running in this background service, so you can read from " +
-          "or message them. Returns each session's id, working directory, agent, how long since it " +
-          "was last active, and whether it is running right now. Titles are auto-generated and are " +
-          "often duplicated, so always address a session by id.",
-        options: { codemode: false },
+          "List other OpenCode sessions available for cross-session communication. Returns each " +
+          "session's id, directory, agent and model, how long since it was last active, and whether " +
+          "it is running right now. Titles are auto-generated and often duplicated, so always " +
+          "address a session by id.",
         input: {
           type: "object",
           properties: {
@@ -148,8 +198,8 @@ export default {
             .filter(
               (s: SessionLike) => input.all || !self || s.location?.directory === self.location?.directory,
             )
-            .sort((a: SessionLike, b: SessionLike) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
-            .slice(0, PEER_LIMIT)
+            .toSorted((a: SessionLike, b: SessionLike) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
+            .slice(0, SESSION_LIMIT)
 
           if (peers.length === 0)
             return {
@@ -162,28 +212,25 @@ export default {
             const tags = [
               active[s.id] ? "running" : "",
               s.parentID ? "subagent" : "",
+              startedBy(s) === context.sessionID ? "started by you" : "",
               ago(s.time?.updated),
             ].filter(Boolean)
-            const where = `${basename(s.location?.directory ?? "")}/${s.agent ?? "?"}`
-            return `${s.id}  [${where}] (${tags.join(", ")})  ${s.title ?? ""}`
+            return `${s.id}  [${where(s)}] (${tags.join(", ")})  ${s.title ?? ""}`
           })
 
           return { content: lines.join("\n") }
         },
-      })
+      })(tools)
 
-      tools.add({
-        name: "peer_read",
+      add(TOOL.read, PERMISSION.read, {
         description:
-          "Read another session's recent conversation without disturbing it. Use this when you only " +
-          "need information the peer has already produced — it costs the peer nothing and works even " +
-          "while it is busy. Use peer_send instead when you need the peer's judgment on something " +
-          "nobody has asked it yet.",
-        options: { codemode: false, permission: "peer_read" },
+          "Read another independent session's recent conversation without disturbing it. Use this " +
+          "to inspect messages that session has already produced; it has no side effects and works " +
+          "while the session is busy.",
         input: {
           type: "object",
           properties: {
-            session: { type: "string", description: "Target session id, from peer_list." },
+            session: { type: "string", description: `Target session id, from ${LIST}.` },
             limit: {
               type: "number",
               description: "How many recent messages to read. Defaults to 10, max 50.",
@@ -193,7 +240,7 @@ export default {
         },
         execute: async (input: { session: string; limit?: number }, context: SenderContext) => {
           if (input.session === context.sessionID)
-            throw new Error("peer_read cannot target the current session; you already have its history")
+            throw new Error(`${READ} cannot target the current session; you already have its history`)
 
           const limit = Math.min(Math.max(Math.floor(input.limit ?? 10), 1), 50)
           const body = await api(
@@ -203,14 +250,14 @@ export default {
           const blocks = (body.data ?? [])
             .map(render)
             .filter((block: string | null): block is string => Boolean(block))
-            .reverse()
+            .toReversed()
 
-          if (blocks.length === 0) return { content: "Peer has no readable messages yet." }
+          if (blocks.length === 0) return { content: "Session has no readable messages yet." }
 
           // Keep the most recent messages when the transcript is large.
           const kept: string[] = []
           let total = 0
-          for (const block of [...blocks].reverse()) {
+          for (const block of blocks.toReversed()) {
             if (total + block.length > TOTAL_CHARS) break
             kept.unshift(block)
             total += block.length
@@ -221,47 +268,48 @@ export default {
             content: (dropped > 0 ? [`(${dropped} older messages omitted)`, ...kept] : kept).join("\n\n"),
           }
         },
-      })
+      })(tools)
 
-      tools.add({
-        name: "peer_send",
+      add(TOOL.send, PERMISSION.send, {
         description:
-          "Send a message to another OpenCode session. The peer wakes and handles it as part of its " +
-          "own conversation, and can answer by calling peer_send back at you. This does not block: " +
-          "if you expect a reply, finish your turn and it will arrive as a message here. Use " +
-          "peer_read instead when you only need information the peer already produced.",
-        options: { codemode: false, permission: "peer_send" },
+          "Send a message to an independent, user-visible OpenCode session. The recipient handles it " +
+          `in its own conversation and may answer with ${SEND}. This is asynchronous cross-session ` +
+          "correspondence, not delegation: use a subagent when work should return a result to this " +
+          "session. Do not send acknowledgements, thanks or confirmations — message only when you " +
+          "have something the recipient needs.",
         input: {
           type: "object",
           properties: {
-            to: { type: "string", description: "Target session id, from peer_list." },
+            to: { type: "string", description: `Target session id, from ${LIST}.` },
             message: {
               type: "string",
               description:
-                "What to say. Include enough context to stand alone — the peer cannot see your " +
+                "What to say. Include enough context to stand alone — the session cannot see your " +
                 "conversation, only this message.",
             },
+            reply: REPLY_INPUT,
             delivery: {
               type: "string",
               enum: ["queue", "steer"],
               description:
-                "queue (default) waits until the peer finishes what it is doing. steer interrupts it " +
+                "queue (default) waits until the session finishes what it is doing. steer interrupts it " +
                 "at the next safe point — only for genuinely urgent messages.",
             },
           },
           required: ["to", "message"],
         },
         execute: async (
-          input: { to: string; message: string; delivery?: "queue" | "steer" },
+          input: { to: string; message: string; reply?: Reply; delivery?: "queue" | "steer" },
           context: SenderContext,
         ) => {
-          if (input.to === context.sessionID) throw new Error("peer_send cannot target the current session")
-          if (!input.message?.trim()) throw new Error("peer_send requires a non-empty message")
+          if (input.to === context.sessionID) throw new Error(`${SEND} cannot target the current session`)
+          if (!input.message?.trim()) throw new Error(`${SEND} requires a non-empty message`)
 
           const delivery = input.delivery === "steer" ? "steer" : "queue"
+          const mode = reply(input.reply)
           const all = await sessions()
           const target = all.find((s: SessionLike) => s.id === input.to)
-          if (!target) throw new Error(`no session with id ${input.to} — call peer_list for current ids`)
+          if (!target) throw new Error(`no session with id ${input.to} — call ${LIST} for current ids`)
 
           const self = all.find((s: SessionLike) => s.id === context.sessionID)
           assertDeliverable(ctx, self, target)
@@ -273,30 +321,22 @@ export default {
             description: `Message from ${from}/${context.agent}`,
             delivery,
             resume: true,
-            metadata: provenance(context, self),
-            text: envelope(context, from, input.message),
+            metadata: provenance(context, self, mode),
+            text: envelope(context, from, input.message, mode),
           })
 
-          const where = `${basename(target.location?.directory ?? "")}/${target.agent ?? "?"}`
           return {
-            content:
-              `Delivered to ${input.to} [${where}] via ${delivery}. ` +
-              (delivery === "queue"
-                ? "It will be picked up when that session next goes idle. "
-                : "It will interrupt that session at its next safe point. ") +
-              "Any reply arrives as a message in this session.",
+            content: `Delivered to ${input.to} [${where(target)}] via ${delivery}. ${delivered(delivery, mode)}`,
           }
         },
-      })
+      })(tools)
 
-      tools.add({
-        name: "peer_broadcast",
+      add(TOOL.broadcast, PERMISSION.send, {
         description:
           "Send the same message to several sessions at once — for status sweeps like asking every " +
-          "active session what it is working on. Each recipient wakes and handles it independently, " +
-          "and any replies arrive here as separate messages. Prefer peer_send for a single target, " +
-          "and peer_read when you only need information peers have already produced.",
-        options: { codemode: false, permission: "peer_send" },
+          "active session what it is working on. Each recipient handles it independently, and any " +
+          `replies arrive here as separate messages. Prefer ${SEND} for a single target, and ` +
+          `${READ} when you only need existing messages.`,
         input: {
           type: "object",
           properties: {
@@ -306,21 +346,23 @@ export default {
               items: { type: "string" },
               description: "Session ids to message. Omit to reach every top-level session in this directory.",
             },
+            reply: REPLY_INPUT,
             delivery: {
               type: "string",
               enum: ["queue", "steer"],
-              description: "queue (default) waits for each peer to finish; steer interrupts them.",
+              description: "queue (default) waits for each session to finish; steer interrupts them.",
             },
           },
           required: ["message"],
         },
         execute: async (
-          input: { message: string; to?: string[]; delivery?: "queue" | "steer" },
+          input: { message: string; to?: string[]; reply?: Reply; delivery?: "queue" | "steer" },
           context: SenderContext,
         ) => {
-          if (!input.message?.trim()) throw new Error("peer_broadcast requires a non-empty message")
+          if (!input.message?.trim()) throw new Error(`${BROADCAST} requires a non-empty message`)
 
           const delivery = input.delivery === "steer" ? "steer" : "queue"
+          const mode = reply(input.reply)
           const all = await sessions()
           const self = all.find((s: SessionLike) => s.id === context.sessionID)
 
@@ -340,7 +382,7 @@ export default {
           const limit = policy(ctx).fanout
           if (targets.length > limit)
             throw new Error(
-              `peer_broadcast would reach ${targets.length} sessions, above the configured fanout limit of ${limit}`,
+              `${BROADCAST} would reach ${targets.length} sessions, above the configured fanout limit of ${limit}`,
             )
 
           rateLimit(ctx, "broadcast", context.sessionID)
@@ -355,10 +397,10 @@ export default {
                   description: `Broadcast from ${from}/${context.agent}`,
                   delivery,
                   resume: true,
-                  metadata: { ...provenance(context, self), broadcast: true },
-                  text: envelope(context, from, input.message),
+                  metadata: { ...provenance(context, self, mode), broadcast: true },
+                  text: envelope(context, from, input.message, mode),
                 })
-                return `${target.id} [${basename(target.location?.directory ?? "")}/${target.agent ?? "?"}] — delivered`
+                return `${target.id} [${where(target)}] — delivered`
               } catch (error: unknown) {
                 return `${target.id} — failed: ${(error as { message?: string } | undefined)?.message ?? "unknown error"}`
               }
@@ -366,19 +408,23 @@ export default {
           )
 
           return {
-            content: [`Broadcast via ${delivery} to ${targets.length} session(s):`, ...results].join("\n"),
+            content: [
+              `Broadcast via ${delivery} to ${targets.length} session(s):`,
+              ...results,
+              delivered(delivery, mode),
+            ].join("\n"),
           }
         },
-      })
+      })(tools)
 
-      tools.add({
-        name: "peer_spawn",
+      if (!policy(ctx).start) return
+
+      add(TOOL.start, PERMISSION.start, {
         description:
-          "Create a new top-level session in a directory and give it an opening instruction. Unlike a " +
-          "subagent this is a persistent, user-visible session that runs in that directory's own " +
-          "config and outlives this turn — use it to hand work to another repository. It replies with " +
-          "peer_send, so finish your turn and watch for its message.",
-        options: { codemode: false, permission: "peer_send" },
+          "Start an independent, persistent, user-visible OpenCode session in a directory and send " +
+          `its first message. It uses that directory's configuration and may answer with ${SEND}. ` +
+          "This is not a subagent: use a subagent to delegate part of the current task and receive " +
+          `its result. A session you start can later be deleted with ${REMOVE}.`,
         input: {
           type: "object",
           properties: {
@@ -386,8 +432,12 @@ export default {
               type: "string",
               description: "Absolute path the new session should work in. Must already exist.",
             },
-            message: { type: "string", description: "The opening instruction for the new session." },
-            title: { type: "string", description: "Optional title, so it is recognisable in peer_list." },
+            message: { type: "string", description: "The opening message for the new session." },
+            reply: REPLY_INPUT,
+            title: {
+              type: "string",
+              description: `Optional title, so it is recognisable in ${LIST}.`,
+            },
             agent: {
               type: "string",
               description: "Optional agent id, e.g. build or plan. Defaults to the host default.",
@@ -396,17 +446,18 @@ export default {
           required: ["directory", "message"],
         },
         execute: async (
-          input: { directory: string; message: string; title?: string; agent?: string },
+          input: { directory: string; message: string; reply?: Reply; title?: string; agent?: string },
           context: SenderContext,
         ) => {
-          if (!policy(ctx).spawn) throw new Error("peer_spawn is disabled by configuration")
-          if (!input.message?.trim()) throw new Error("peer_spawn requires a non-empty message")
+          if (!input.message?.trim()) throw new Error(`${START} requires a non-empty message`)
           if (!isAbsolute(input.directory)) throw new Error("directory must be an absolute path")
           if (!statSync(input.directory, { throwIfNoEntry: false })?.isDirectory())
             throw new Error(`no such directory: ${input.directory}`)
 
+          const mode = reply(input.reply)
           const created = await ctx.session.create({
             location: { directory: input.directory },
+            metadata: startedMetadata(context.sessionID),
             ...(input.title ? { title: input.title } : {}),
             ...(input.agent ? { agent: input.agent } : {}),
           })
@@ -419,21 +470,65 @@ export default {
 
           await ctx.session.synthetic({
             sessionID: id,
-            description: `Task from ${from}/${context.agent}`,
+            description: `Opening message from ${from}/${context.agent}`,
             delivery: "queue",
             resume: true,
-            metadata: { ...provenance(context, self), spawned: true },
-            text: envelope(context, from, input.message),
+            metadata: { ...provenance(context, self, mode), started: true },
+            text: envelope(context, from, input.message, mode),
           })
 
           return {
             content:
-              `Spawned ${id} in ${input.directory}${input.agent ? ` on the ${input.agent} agent` : ""} and sent ` +
-              "the opening instruction. It is a normal session — you can peer_read it, and its reply " +
-              "will arrive here as a message.",
+              `Started ${id} in ${input.directory}${input.agent ? ` on the ${input.agent} agent` : ""} and sent ` +
+              `the opening message. It is a normal session — you can ${READ} it, and ${REMOVE} it when ` +
+              "it is no longer needed. " +
+              (mode === "none" ? "No reply was requested." : "Any reply will arrive here as a message."),
           }
         },
-      })
+      })(tools)
+
+      add(TOOL.remove, PERMISSION.remove, {
+        description:
+          `Permanently delete a session that this session started with ${START}, along with its ` +
+          "subagent sessions. Use it to clean up sessions whose work is finished. It refuses any " +
+          "session this one did not start, and a running session unless force is set. This cannot " +
+          "be undone.",
+        input: {
+          type: "object",
+          properties: {
+            session: {
+              type: "string",
+              description: `Id of a session you started, from ${START} or ${LIST}.`,
+            },
+            force: {
+              type: "boolean",
+              description: "Interrupt the session first if it is running. Defaults to false.",
+            },
+          },
+          required: ["session"],
+        },
+        execute: async (input: { session: string; force?: boolean }, context: SenderContext) => {
+          if (input.session === context.sessionID)
+            throw new Error(`${REMOVE} cannot remove the current session`)
+
+          const id = encodeURIComponent(input.session)
+          const target: SessionLike = await api(`/api/session/${id}`).then((body) => body.data ?? body)
+          if (startedBy(target) !== context.sessionID)
+            throw new Error(
+              `${input.session} was not started by this session, so ${REMOVE} will not delete it. ` +
+                `It only removes sessions this session created with ${START}.`,
+            )
+
+          if ((await running())[input.session]) {
+            if (!input.force)
+              throw new Error(`${input.session} is running. Pass force: true to interrupt and remove it.`)
+            await api(`/api/session/${id}/interrupt`, "POST")
+          }
+
+          await api(`/api/session/${id}`, "DELETE")
+          return { content: `Removed ${input.session} [${where(target)}] and its subagent sessions.` }
+        },
+      })(tools)
     })
   },
 }

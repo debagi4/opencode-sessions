@@ -1,5 +1,19 @@
 {
   "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
-  "categories": { "correctness": "error", "suspicious": "warn" },
-  "env": { "node": true, "es2024": true }
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "env": {
+    "node": true,
+    "es2024": true
+  },
+  "overrides": [
+    {
+      "files": ["test/jsx.ts"],
+      "rules": {
+        "no-underscore-dangle": "off"
+      }
+    }
+  ]
 }

@@ -6,7 +6,7 @@
  * agents thrashing hit them within seconds. Depth is deliberately unlimited —
  * the answer often arrives several turns in.
  *
- * peer_spawn is deliberately unlimited: it creates new work rather than
+ * sessions_start is deliberately unlimited: it creates new work rather than
  * trading messages, so it cannot be the thing that loops.
  *
  * Counters live in memory, so they reset when the plugin reloads or the
@@ -56,7 +56,7 @@ export function rateLimit(ctx: OptionsSource, kind: RateKind, sessionID: string,
   if (hits.length >= limit) {
     const wait = Math.ceil((window - (now - (hits[0] ?? now))) / 1000)
     throw new Error(
-      `peer_${kind} is rate limited to ${limit} per ${minutes} minute${minutes === 1 ? "" : "s"} per session ` +
+      `sessions_${kind} is rate limited to ${limit} per ${minutes} minute${minutes === 1 ? "" : "s"} per session ` +
         `and this session has used them. Wait ${wait}s, or raise the opencode-messaging "rates" option. ` +
         "This guards against two agents messaging each other in a loop; it does not limit how long a " +
         "genuine exchange may run.",

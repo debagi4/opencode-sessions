@@ -1,24 +1,21 @@
 /**
  * opencode-messaging (TUI) — see and read cross-session conversations.
  *
- * Pairs with the server plugin at ./index.ts, which provides the
- * peer_list / peer_read / peer_send tools. This half adds:
+ * Pairs with the server plugin at ./index.ts, which provides the sessions_*
+ * tools (sessions_list, sessions_read, sessions_send, ...). This half adds:
  *
  *   /messages         pick a peer, then read that isolated two-way thread
  *                     (/peers is an alias — it answers "who could I talk to")
  *   Messages sidebar  compact per-peer summary for the current session
  *
- * The tools stay peer_*: they are read by the model, and "peer" says the
- * recipient is another agent rather than the user. The human-facing surface
- * says Messages, because that is what this is from the outside.
- *
  * Everything is derived live from the current session's own messages —
- * inbound peer messages are synthetic messages tagged metadata.source="peer",
- * outbound ones are peer_send tool calls. Nothing extra is stored.
+ * inbound ones are synthetic messages tagged with this plugin's
+ * metadata.source, outbound ones are sessions_send (and addressed
+ * sessions_broadcast) tool calls. Nothing extra is stored.
  */
 import { createMemo, For, Show } from "solid-js"
 import type { Plugin } from "@opencode-ai/plugin/tui"
-import { basename } from "./lib/format.ts"
+import { where } from "./lib/format.ts"
 import { threads } from "./lib/threads.ts"
 
 type Context = Plugin.Context
@@ -34,8 +31,8 @@ const conversations = (context: Context, sessionID: string) =>
 function label(context: Context, peerID: string) {
   const session = context.data.session.get(peerID)
   if (!session) return peerID
-  const where = `${basename(session.location?.directory ?? "")}/${session.agent ?? "?"}`
-  return session.title ? `${where} — ${session.title}` : where
+  const place = where(session)
+  return session.title ? `${place} — ${session.title}` : place
 }
 
 function ThreadView(props: { context: Context; sessionID: string; peerID: string }) {
@@ -124,7 +121,7 @@ async function openMessages(context: Context) {
   const others = (context.data.session.list() ?? [])
     .filter((s) => s.id !== sessionID && !s.parentID && !seen.has(s.id))
     .filter((s) => !self || s.location?.directory === self.location?.directory)
-    .sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
+    .toSorted((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
 
   const options = [
     ...talked.map((thread) => ({

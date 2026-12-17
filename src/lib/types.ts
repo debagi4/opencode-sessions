@@ -11,10 +11,14 @@
 export interface SessionLike {
   readonly id: string
   readonly parentID?: string
+  /** Set only once an agent is explicitly selected; absent means the default agent. */
   readonly agent?: string
+  readonly model?: { readonly id?: string }
   readonly title?: string
   readonly location?: { readonly directory?: string }
   readonly time?: { readonly updated?: number; readonly created?: number }
+  /** Opaque to OpenCode. This plugin owns the "opencode-messaging" key. */
+  readonly metadata?: Readonly<Record<string, unknown>>
 }
 
 /** The per-call tool context: who is sending. */

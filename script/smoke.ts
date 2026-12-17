@@ -8,7 +8,7 @@
  * expects. It spends no model tokens: tools are invoked directly with a stub
  * context, so the only work the daemon does is answer two GETs.
  *
- * Run it after upgrading opencode2 — a shape change in `/api/session` or
+ * Run it after upgrading OpenCode — a shape change in `/api/session` or
  * `/api/session/active` is exactly the kind of break that unit tests cannot
  * see and that shows up as a plugin that quietly lists nothing.
  */
@@ -53,7 +53,7 @@ const registration = await (async () => {
   return raw as { url: string; password: string; version?: string; pid?: number }
 })().catch((error) => {
   console.log(`  FAIL  ${service} — ${error.message}`)
-  console.log("\nIs opencode2 running? Start a session, then re-run.")
+  console.log("\nIs the OpenCode service running? `opencode service start`, then re-run.")
   process.exit(1)
 })
 
@@ -88,6 +88,36 @@ await check("GET /api/session/active returns { data: {...} }", async () => {
   return `${Object.keys(body.data).length} running`
 })
 
+// --- how the service actually loaded the plugin ----------------------------
+//
+// OpenCode 2 loads a package plugin through its `./server` (and `./tui`)
+// exports, and plugin options only arrive through that package's entry in the
+// config's `plugins` list. A package without `./server` is dropped silently,
+// and options under any other key are discarded — both looked like a working
+// install until a model tried to use a tool. So ask the service.
+
+console.log("\nloaded plugin")
+
+const location = process.env.SMOKE_DIRECTORY ?? process.cwd()
+
+await check("package.json exports ./server and ./tui", () => {
+  const exports = JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8")).exports ?? {}
+  assert(
+    exports["./server"],
+    "no ./server export — OpenCode 2 finds no server entrypoint and drops the plugin",
+  )
+  assert(exports["./tui"], "no ./tui export — the /messages view will not load")
+})
+
+await check(`the service has opencode-messaging active at ${location}`, async () => {
+  const body = await get(`/api/plugin?location%5Bdirectory%5D=${encodeURIComponent(location)}`)
+  const entry = (body.data ?? []).find((p: { id: string }) => p.id === "opencode-messaging")
+  assert(entry, "not loaded — add it to the `plugins` list in your OpenCode config (see README)")
+  assert(entry.state?.status === "active", `status is ${JSON.stringify(entry.state)}`)
+  assert(entry.features?.server && entry.features?.tui, `features are ${JSON.stringify(entry.features)}`)
+  return `${entry.source?.type} ${entry.source?.path ?? entry.source?.package ?? ""}`.trim()
+})
+
 // --- the server half --------------------------------------------------------
 
 console.log("\nserver plugin")
@@ -95,68 +125,117 @@ console.log("\nserver plugin")
 interface Registered {
   name: string
   description: string
-  options?: { permission?: string }
+  options?: { permission?: string; namespace?: string; codemode?: boolean }
   execute: (input: any, context: { sessionID: string; agent: string }) => Promise<{ content: string }>
 }
 
-const tools = new Map<string, Registered>()
 const plugin = (await import(path.join(repo, "src", "index.ts"))).default
 
-await check("setup() registers its tools", async () => {
+/** Registers the plugin against a stub host, keyed by the id OpenCode would give each tool. */
+async function register(options: Record<string, unknown>) {
+  const tools = new Map<string, Registered>()
   await plugin.setup({
-    options: {},
+    options,
     tool: {
       transform: (fn: (draft: { add: (t: Registered) => void }) => void) =>
-        fn({ add: (t) => tools.set(t.name, t) }),
+        fn({
+          add: (t) =>
+            tools.set(
+              t.options?.namespace ? `${t.options.namespace.replaceAll(".", "_")}_${t.name}` : t.name,
+              t,
+            ),
+        }),
     },
     session: {
       create: async () => ({ id: "ses_stub" }),
       synthetic: async () => undefined,
     },
   })
+  return tools
+}
+
+const tools = await register({ start: true })
+const MESSAGING = ["sessions_list", "sessions_read", "sessions_send", "sessions_broadcast"]
+const LIFECYCLE = ["sessions_start", "sessions_remove"]
+
+await check("setup() registers every tool under the sessions namespace", () => {
+  for (const name of [...MESSAGING, ...LIFECYCLE]) assert(tools.has(name), `${name} was not registered`)
+  for (const [name, tool] of tools) {
+    assert(tool.options?.namespace === "sessions", `${name} is outside the sessions namespace`)
+    assert(tool.options?.codemode === false, `${name} should be a direct tool, not code mode`)
+  }
   return [...tools.keys()].join(", ")
 })
 
-await check("all five tools are present", () => {
-  for (const name of ["peer_list", "peer_read", "peer_send", "peer_broadcast", "peer_spawn"])
-    assert(tools.has(name), `${name} was not registered`)
+await check("start and remove are absent by default", async () => {
+  const defaults = await register({})
+  for (const name of MESSAGING) assert(defaults.has(name), `${name} missing without options`)
+  for (const name of LIFECYCLE) assert(!defaults.has(name), `${name} was registered without start=true`)
 })
 
-// Every send verb shares one action so denying it cannot be routed around by
+// Both send verbs share one action so denying it cannot be routed around by
 // reaching for whichever verb was left enabled — the bug that caused a real
 // broadcast loop during development.
-await check("send verbs share the peer_send permission action", () => {
-  for (const name of ["peer_send", "peer_broadcast", "peer_spawn"])
+await check("each tool declares the right permission action", () => {
+  const expected: Record<string, string | undefined> = {
+    sessions_list: undefined,
+    sessions_read: "sessions_read",
+    sessions_send: "sessions_send",
+    sessions_broadcast: "sessions_send",
+    sessions_start: "sessions_start",
+    sessions_remove: "sessions_remove",
+  }
+  for (const [name, action] of Object.entries(expected))
     assert(
-      tools.get(name)?.options?.permission === "peer_send",
-      `${name} declares ${tools.get(name)?.options?.permission ?? "no"} permission, expected peer_send`,
+      tools.get(name)?.options?.permission === action,
+      `${name} declares ${tools.get(name)?.options?.permission ?? "no"} permission, expected ${action ?? "none"}`,
     )
-  assert(tools.get("peer_read")?.options?.permission === "peer_read", "peer_read lost its own action")
-  assert(!tools.get("peer_list")?.options?.permission, "peer_list should need no permission")
 })
 
-// The one live execution: peer_list from the perspective of a real session, so
+// The one live execution: sessions_list from the perspective of a real session, so
 // the HTTP reads, the directory filter and the formatting all run for real.
-await check("peer_list executes against the live service", async () => {
+await check("sessions_list executes against the live service", async () => {
   const self = allSessions[0]
   const caller = { sessionID: self?.id ?? "ses_none", agent: "build" }
-  const result = await tools.get("peer_list")!.execute({ all: true }, caller)
+  const result = await tools.get("sessions_list")!.execute({ all: true }, caller)
   assert(typeof result.content === "string" && result.content.length > 0, "empty result")
   assert(!("output" in result), "tools must return content only — output without a schema is rejected")
+  assert(!result.content.includes("/?]"), "a session rendered with an unknown agent placeholder")
   return `${result.content.split("\n").length} lines`
 })
 
-await check("peer_read refuses to read the calling session", async () => {
-  const caller = { sessionID: "ses_self", agent: "build" }
+const refuses = (name: string, input: Record<string, unknown>) =>
+  check(`${name} refuses to target the calling session`, async () => {
+    await tools
+      .get(name)!
+      .execute(input, { sessionID: "ses_self", agent: "build" })
+      .then(
+        () => {
+          throw new Error("expected a refusal")
+        },
+        () => undefined,
+      )
+  })
+
+await refuses("sessions_read", { session: "ses_self" })
+await refuses("sessions_send", { to: "ses_self", message: "hi" })
+await refuses("sessions_remove", { session: "ses_self" })
+
+// Ownership is checked against the live session's metadata, so this exercises
+// the real GET: a session this caller did not start must be refused.
+await check("sessions_remove refuses a session the caller did not start", async () => {
+  const victim = allSessions[0]
+  if (!victim) return "skipped — no sessions"
   await tools
-    .get("peer_read")!
-    .execute({ session: "ses_self" }, caller)
+    .get("sessions_remove")!
+    .execute({ session: victim.id }, { sessionID: "ses_not_the_starter", agent: "build" })
     .then(
       () => {
-        throw new Error("expected a refusal")
+        throw new Error(`removed ${victim.id}!`)
       },
-      () => undefined,
+      (error: Error) => assert(/not started by this session/.test(error.message), error.message),
     )
+  return `kept ${victim.id}`
 })
 
 // The TUI half is JSX, which node's type stripping cannot load; its

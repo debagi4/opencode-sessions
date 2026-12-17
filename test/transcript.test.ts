@@ -44,11 +44,11 @@ describe("render", () => {
     )
   })
 
-  it("unwraps an inbound <peer> envelope and drops the reply hint", () => {
+  it("unwraps an inbound envelope and drops the reply hint", () => {
     const message = "Are the migrations applied?"
     const text = envelope({ sessionID: "ses_from", agent: "build" }, "other", message)
     expect(render({ type: "synthetic", text, metadata: { fromSessionID: "ses_from" } })).toBe(
-      `[peer ses_from] ${message}`,
+      `[message from ses_from] ${message}`,
     )
   })
 
@@ -70,7 +70,7 @@ describe("render", () => {
       content: [
         { type: "reasoning", text: "private thinking" },
         { type: "text", text: "first" },
-        { type: "tool", name: "peer_send" },
+        { type: "tool", name: "session_message_send" },
         { type: "text", text: "second" },
       ],
     }

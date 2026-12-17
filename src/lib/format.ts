@@ -22,3 +22,20 @@ export function ago(time: number | undefined, now: number = Date.now()) {
 /** Truncates with a visible count of what was dropped. */
 export const clamp = (text: string, limit = MESSAGE_CHARS) =>
   text.length > limit ? `${text.slice(0, limit)}… (${text.length - limit} more chars)` : text
+
+/**
+ * Where a session is and what is driving it: `directory · agent · model`.
+ *
+ * OpenCode records `agent` on a session only once one is explicitly selected,
+ * so an absent agent means the default one — say so rather than printing "?".
+ * The model is always recorded and is often the more useful half.
+ */
+export function where(session: {
+  readonly agent?: string
+  readonly model?: { readonly id?: string }
+  readonly location?: { readonly directory?: string }
+}) {
+  return [basename(session.location?.directory ?? ""), session.agent ?? "default agent", session.model?.id]
+    .filter(Boolean)
+    .join(" · ")
+}

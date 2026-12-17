@@ -1,5 +1,5 @@
 /**
- * Transcript rendering for peer_read.
+ * Transcript rendering for sessions_read.
  *
  * Renders one history message as a single labelled block, or null to skip it.
  * Reasoning parts are dropped — they are the peer's private thinking, not what
@@ -36,8 +36,8 @@ export function render(message: unknown): string | null {
     const body = String(entry.text ?? "").trim()
 
     if (from) {
-      // Unwrap our own <peer> envelope so nested markup does not stack up.
-      return `[peer ${from}] ${clamp(unwrap(body))}`
+      // Unwrap our own envelope so nested markup does not stack up.
+      return `[message from ${from}] ${clamp(unwrap(body))}`
     }
 
     // Background shell results arrive as synthetic <shell> blocks rather than

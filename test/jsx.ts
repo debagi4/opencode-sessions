@@ -14,3 +14,5 @@ declare global {
 
 globalThis.__jsx = (type, props) => (typeof type === "function" ? type(props ?? {}) : { type, props })
 globalThis.__fragment = "fragment"
+
+export type JSXTestRuntime = never

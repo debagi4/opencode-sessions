@@ -1,7 +1,7 @@
 {
   "name": "@jmfirth/opencode-messaging",
   "version": "0.1.0",
-  "description": "Cross-session messaging for OpenCode 2 — let agent sessions see, read, message, and spawn each other.",
+  "description": "Cross-session messaging for OpenCode 2 — let independent sessions see, read, and message each other.",
   "keywords": [
     "opencode",
     "opencode-plugin",
@@ -20,7 +20,7 @@
   "bugs": "https://github.com/jmfirth/opencode-messaging/issues",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
+    "./server": "./src/index.ts",
     "./tui": "./src/tui.tsx"
   },
   "files": [
@@ -42,10 +42,7 @@
     "test:related": "vitest related --run",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test",
     "smoke": "node --experimental-strip-types script/smoke.ts",
-    "prepare": "husky",
-    "install:dev": "node --experimental-strip-types script/sync.ts",
-    "uninstall:dev": "node --experimental-strip-types script/sync.ts --remove",
-    "dev": "node --experimental-strip-types script/dev.ts"
+    "prepare": "husky"
   },
   "lint-staged": {
     "*.{ts,tsx}": [
@@ -61,7 +58,7 @@
     "@opencode-ai/plugin": ">=0.0.0-beta-18684"
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "0.0.0-beta-18684",
+    "@opencode-ai/plugin": "0.0.0-beta-19271",
     "@types/node": "^22.20.1",
     "husky": "^9.1.7",
     "lint-staged": "^15.5.2",

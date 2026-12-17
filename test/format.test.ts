@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { ago, basename, clamp, MESSAGE_CHARS } from "../src/lib/format.ts"
+import { ago, basename, clamp, MESSAGE_CHARS, where } from "../src/lib/format.ts"
 
 describe("basename", () => {
   it("returns the last path segment", () => {
@@ -72,5 +72,22 @@ describe("clamp", () => {
     const text = "x".repeat(MESSAGE_CHARS + 10)
     expect(clamp(text)).toBe(`${"x".repeat(MESSAGE_CHARS)}… (10 more chars)`)
     expect(clamp("x".repeat(MESSAGE_CHARS))).toBe("x".repeat(MESSAGE_CHARS))
+  })
+})
+
+describe("where", () => {
+  it("joins directory, agent and model", () => {
+    expect(where({ location: { directory: "/w/app" }, agent: "plan", model: { id: "gpt-6-luna" } })).toBe(
+      "app · plan · gpt-6-luna",
+    )
+  })
+
+  // OpenCode only records `agent` once one is explicitly selected.
+  it("names the default agent instead of printing a placeholder", () => {
+    expect(where({ location: { directory: "/w/app" }, model: { id: "m" } })).toBe("app · default agent · m")
+  })
+
+  it("drops parts it does not know", () => {
+    expect(where({})).toBe("default agent")
   })
 })
