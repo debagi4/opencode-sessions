@@ -31,6 +31,8 @@ interface Common {
   bg?: Color
   onMouseDown?: () => void
   onMouseUp?: () => void
+  wrapMode?: "none" | "char" | "word"
+  ref?: (element: any) => void
 }
 
 declare global {
@@ -48,7 +50,14 @@ declare global {
       text: Common & { attributes?: number }
       span: Common & { style?: { fg?: Color; bg?: Color } }
       b: { children?: SolidJSX.Element }
-      scrollbox: Common & { scrollbarOptions?: { visible?: boolean } }
+      scrollbox: Common & {
+        scrollbarOptions?: { visible?: boolean }
+        verticalScrollbarOptions?: { visible?: boolean }
+        horizontalScrollbarOptions?: { visible?: boolean }
+        stickyScroll?: boolean
+        scrollX?: boolean
+        stickyStart?: "bottom" | "top"
+      }
       markdown: Common & {
         content: string
         conceal?: boolean

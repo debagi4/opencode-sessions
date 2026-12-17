@@ -13,10 +13,12 @@
  * metadata.source, outbound ones are sessions_send (and addressed
  * sessions_broadcast) tool calls. Nothing extra is stored.
  */
-import { createMemo, For, Show } from "solid-js"
+import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
 import type { Plugin } from "@opencode-ai/plugin/tui"
-import { where } from "./lib/format.ts"
+import { basename, where } from "./lib/format.ts"
+import { fetchHistory, merge, type ListPage } from "./lib/history.ts"
 import { threads } from "./lib/threads.ts"
+import type { SessionLike } from "./lib/types.ts"
 
 type Context = Plugin.Context
 
@@ -24,25 +26,103 @@ const clock = (time: number) =>
   time ? new Date(time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : ""
 
 /** The shared thread derivation, fed from the TUI's live message cache. */
-const conversations = (context: Context, sessionID: string) =>
-  threads(context.data.session.message.list(sessionID))
+/** The session's full history, paged from the service; empty if the service is unreachable. */
+const history = (context: Context, sessionID: string) =>
+  fetchHistory(context.client.message.list as unknown as ListPage, sessionID).catch(() => [])
+
+/**
+ * Threads for a session, reactive to the live cache: fetched history with the
+ * TUI's recent-window cache merged over it (see lib/history.ts for why both).
+ */
+function useConversations(context: Context, sessionID: () => string) {
+  const [fetched] = createResource(sessionID, (id) => history(context, id))
+  return createMemo(() =>
+    threads(merge(fetched() ?? [], context.data.session.message.list(sessionID()) ?? [])),
+  )
+}
+
+/** Sessions the TUI cache does not hold, fetched once by id. */
+const lookup = (context: Context, sessionID: string): Promise<SessionLike | undefined> =>
+  (context.client.session.get({ sessionID }) as Promise<SessionLike | { data?: SessionLike }>)
+    .then((body) => ("data" in body && body.data ? body.data : (body as SessionLike)))
+    .catch(() => undefined)
 
 /** Human label for a peer session, falling back to the raw id when unknown. */
-function label(context: Context, peerID: string) {
-  const session = context.data.session.get(peerID)
+function label(context: Context, peerID: string, fetched?: SessionLike) {
+  // The TUI cache only holds sessions it has loaded; the caller may pass one
+  // fetched from the service for the rest.
+  const session =
+    context.data.session.get(peerID) ??
+    (context.data.session.list() ?? []).find((s) => s.id === peerID) ??
+    fetched
   if (!session) return peerID
   const place = where(session)
   return session.title ? `${place} — ${session.title}` : place
 }
 
+/** Rows the thread's scroll area may use: OpenCode's own dialogs take 60% of the terminal. */
+const viewport = (rows: number) => Math.max(3, Math.floor(rows * 0.6) - 6)
+
+/** The terminal height as a signal, so the view re-fits when the window is resized. */
+function useTerminalRows(context: Context) {
+  const renderer = context.renderer as unknown as
+    | {
+        height?: number
+        on?: (event: "resize", listener: (width: number, height: number) => void) => void
+        off?: (event: "resize", listener: (width: number, height: number) => void) => void
+      }
+    | undefined
+  const [rows, setRows] = createSignal(renderer?.height ?? 40)
+  const resize = (_width: number, height: number) => setRows(height ?? renderer?.height ?? 40)
+  renderer?.on?.("resize", resize)
+  onCleanup(() => renderer?.off?.("resize", resize))
+  return rows
+}
+
+/** The minimal scrollbox surface this view drives. */
+interface Scroller {
+  scrollBy(delta: number): void
+  scrollTo(position: number): void
+}
+
 function ThreadView(props: { context: Context; sessionID: string; peerID: string }) {
   const theme = props.context.theme
   // Re-derived from live session data, so the thread grows while it is open.
-  const entries = createMemo(
-    () => conversations(props.context, props.sessionID).find((t) => t.peerID === props.peerID)?.entries ?? [],
+  const conversations = useConversations(props.context, () => props.sessionID)
+  const entries = createMemo(() => conversations().find((t) => t.peerID === props.peerID)?.entries ?? [])
+  const [peer] = createResource(
+    () => props.peerID,
+    (id) => props.context.data.session.get(id) ?? lookup(props.context, id),
   )
-  // The renderer knows the terminal size; clamp so the dialog fits short windows.
-  const height = createMemo(() => Math.max(8, Math.min(28, (props.context.renderer?.height ?? 40) - 14)))
+  let scroller: Scroller | undefined
+  const rows = useTerminalRows(props.context)
+  const page = () => viewport(rows())
+
+  // A scrollbox inside a dialog never receives keyboard focus, so it scrolls
+  // only by wheel unless keys are bound for it — which is what OpenCode's own
+  // shell-output dialog does. The modal layer lives as long as this view.
+  props.context.ui.dialog.set({ size: "xlarge", centered: true })
+  props.context.keymap.layer(() => ({
+    mode: "modal",
+    commands: [
+      { bind: "up", title: "Scroll up", group: "Messages", run: () => scroller?.scrollBy(-1) },
+      { bind: "down", title: "Scroll down", group: "Messages", run: () => scroller?.scrollBy(1) },
+      {
+        bind: "pageup",
+        title: "Previous page",
+        group: "Messages",
+        run: () => scroller?.scrollBy(-page()),
+      },
+      {
+        bind: "pagedown",
+        title: "Next page",
+        group: "Messages",
+        run: () => scroller?.scrollBy(page()),
+      },
+      { bind: "home", title: "Oldest message", group: "Messages", run: () => scroller?.scrollTo(0) },
+      { bind: "end", title: "Newest message", group: "Messages", run: () => scroller?.scrollTo(Infinity) },
+    ],
+  }))
 
   const back = () => {
     props.context.ui.dialog.clear()
@@ -55,14 +135,12 @@ function ThreadView(props: { context: Context; sessionID: string; peerID: string
         <text fg={theme.text.subdued} onMouseUp={back}>
           ‹ messages
         </text>
-        <text fg={theme.text.subdued} onMouseUp={() => props.context.ui.dialog.clear()}>
-          esc
-        </text>
+        <text fg={theme.text.subdued}>↑↓ pgup pgdn scroll · end newest · esc close</text>
       </box>
 
       <box flexDirection="column">
-        <text fg={theme.text.default}>
-          <b>{label(props.context, props.peerID)}</b>
+        <text fg={theme.text.default} wrapMode="word">
+          <b>{label(props.context, props.peerID, peer())}</b>
         </text>
         <text fg={theme.text.subdued}>{props.peerID}</text>
       </box>
@@ -71,12 +149,22 @@ function ThreadView(props: { context: Context; sessionID: string; peerID: string
         when={entries().length > 0}
         fallback={<text fg={theme.text.subdued}>No messages exchanged with this session yet.</text>}
       >
-        <scrollbox height={height()} scrollbarOptions={{ visible: false }}>
+        {/* Opens on the newest message and keeps following new ones until the reader scrolls away. */}
+        <scrollbox
+          ref={(element: Scroller) => (scroller = element)}
+          height={page()}
+          stickyScroll={true}
+          stickyStart="bottom"
+          scrollX={false}
+          verticalScrollbarOptions={{ visible: true }}
+          horizontalScrollbarOptions={{ visible: false }}
+        >
           <box flexDirection="column" gap={1} paddingRight={1}>
             <For each={entries()}>
               {(entry) => (
                 <box
                   flexDirection="column"
+                  flexShrink={0}
                   paddingLeft={1}
                   border={["left"]}
                   borderColor={
@@ -88,13 +176,11 @@ function ThreadView(props: { context: Context; sessionID: string; peerID: string
                   <text fg={theme.text.subdued}>
                     {entry.direction === "out" ? "sent" : "received"} · {clock(entry.time)}
                   </text>
-                  <markdown
-                    width="100%"
-                    content={entry.text}
-                    internalBlockMode="top-level"
-                    conceal={true}
-                    fg={theme.markdown?.text ?? theme.text.default}
-                  />
+                  {/* Plain wrapped text: OpenTUI's <markdown> requires a SyntaxStyle the
+                      plugin API does not expose, and renders nothing without one. */}
+                  <text fg={theme.text.default} wrapMode="word" width="100%">
+                    {entry.text}
+                  </text>
                 </box>
               )}
             </For>
@@ -114,7 +200,16 @@ async function openMessages(context: Context) {
   }
 
   const sessionID = route.sessionID
-  const talked = conversations(context, sessionID)
+  const talked = threads(
+    merge(await history(context, sessionID), context.data.session.message.list(sessionID) ?? []),
+  )
+  const fetched = new Map(
+    await Promise.all(
+      talked
+        .filter((thread) => !context.data.session.get(thread.peerID))
+        .map(async (thread) => [thread.peerID, await lookup(context, thread.peerID)] as const),
+    ),
+  )
   const seen = new Set(talked.map((thread) => thread.peerID))
   const self = context.data.session.get(sessionID)
 
@@ -125,7 +220,7 @@ async function openMessages(context: Context) {
 
   const options = [
     ...talked.map((thread) => ({
-      title: label(context, thread.peerID),
+      title: label(context, thread.peerID, fetched.get(thread.peerID)),
       value: thread.peerID,
       category: "Conversations",
       description: `${thread.entries.length} message${thread.entries.length === 1 ? "" : "s"} · last ${clock(
@@ -152,14 +247,35 @@ async function openMessages(context: Context) {
   })
   if (!choice) return
 
-  context.ui.dialog.set({ size: "large" })
   context.ui.dialog.show(() => <ThreadView context={context} sessionID={sessionID} peerID={choice} />)
+}
+
+/**
+ * One sidebar row's name: the session's title, else its directory — short,
+ * on one line, because the sidebar is narrow and the full label wraps. The
+ * thread view carries the full directory · agent · model label.
+ */
+function SidebarName(props: { context: Context; peerID: string }) {
+  const [peer] = createResource(
+    () => props.peerID,
+    (id) => props.context.data.session.get(id) ?? lookup(props.context, id),
+  )
+  const name = () => {
+    const session = peer()
+    return session?.title || basename(session?.location?.directory ?? "") || props.peerID
+  }
+  return (
+    <text flexGrow={1} minWidth={0} wrapMode="none" fg={props.context.theme.text.default}>
+      {name()}
+    </text>
+  )
 }
 
 function Sidebar(props: { context: Context; sessionID: string }) {
   const theme = props.context.theme
   const [settings] = props.context.storage.store("settings", { initial: { sidebar: true } })
-  const list = createMemo(() => (settings.sidebar ? conversations(props.context, props.sessionID) : []))
+  const conversations = useConversations(props.context, () => props.sessionID)
+  const list = createMemo(() => (settings.sidebar ? conversations() : []))
 
   return (
     <Show when={list().length > 0}>
@@ -175,7 +291,6 @@ function Sidebar(props: { context: Context; sessionID: string }) {
               gap={1}
               minWidth={0}
               onMouseUp={() => {
-                props.context.ui.dialog.set({ size: "large" })
                 props.context.ui.dialog.show(() => (
                   <ThreadView context={props.context} sessionID={props.sessionID} peerID={thread.peerID} />
                 ))
@@ -191,9 +306,7 @@ function Sidebar(props: { context: Context; sessionID: string }) {
               >
                 •
               </text>
-              <text flexGrow={1} minWidth={0} fg={theme.text.default}>
-                {label(props.context, thread.peerID)}
-              </text>
+              <SidebarName context={props.context} peerID={thread.peerID} />
               <text flexShrink={0} fg={theme.text.subdued}>
                 {thread.entries.length}
               </text>
