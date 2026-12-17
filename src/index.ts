@@ -174,7 +174,8 @@ export default {
       add(TOOL.list, undefined, {
         description:
           "List other OpenCode sessions available for cross-session communication. Returns each " +
-          "session's id, directory, agent and model, how long since it was last active, and whether " +
+          "session's id, directory, agent, model and effort level (model#effort), how long since it " +
+          "was last active, and whether " +
           "it is running right now. Titles are auto-generated and often duplicated, so always " +
           "address a session by id.",
         input: {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { ago, basename, clamp, MESSAGE_CHARS, where } from "../src/lib/format.ts"
+import { ago, basename, clamp, MESSAGE_CHARS, model, where } from "../src/lib/format.ts"
 
 describe("basename", () => {
   it("returns the last path segment", () => {
@@ -89,5 +89,27 @@ describe("where", () => {
 
   it("drops parts it does not know", () => {
     expect(where({})).toBe("default agent")
+  })
+})
+
+describe("model", () => {
+  it("appends the effort level in OpenCode's model#variant form", () => {
+    expect(model({ id: "gpt-6.1-sol", variant: "xhigh" })).toBe("gpt-6.1-sol#xhigh")
+  })
+
+  it("omits the default variant and a missing one", () => {
+    expect(model({ id: "gpt-6-luna", variant: "default" })).toBe("gpt-6-luna")
+    expect(model({ id: "gpt-6-luna" })).toBe("gpt-6-luna")
+  })
+
+  it("is undefined without a model id", () => {
+    expect(model(undefined)).toBeUndefined()
+    expect(model({ variant: "high" })).toBeUndefined()
+  })
+
+  it("shows up in where()", () => {
+    expect(where({ location: { directory: "/w/app" }, model: { id: "opus", variant: "high" } })).toBe(
+      "app · default agent · opus#high",
+    )
   })
 })

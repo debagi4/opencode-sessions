@@ -24,7 +24,17 @@ export const clamp = (text: string, limit = MESSAGE_CHARS) =>
   text.length > limit ? `${text.slice(0, limit)}… (${text.length - limit} more chars)` : text
 
 /**
- * Where a session is and what is driving it: `directory · agent · model`.
+ * The model a session runs, with its effort level when one is set, in the
+ * `model#variant` form OpenCode's own `--model` flag uses. OpenCode stores
+ * effort as the model's variant; "default" means none was chosen.
+ */
+export function model(ref: { readonly id?: string; readonly variant?: string } | undefined) {
+  if (!ref?.id) return undefined
+  return ref.variant && ref.variant !== "default" ? `${ref.id}#${ref.variant}` : ref.id
+}
+
+/**
+ * Where a session is and what is driving it: `directory · agent · model#effort`.
  *
  * OpenCode records `agent` on a session only once one is explicitly selected,
  * so an absent agent means the default one — say so rather than printing "?".
@@ -32,10 +42,10 @@ export const clamp = (text: string, limit = MESSAGE_CHARS) =>
  */
 export function where(session: {
   readonly agent?: string
-  readonly model?: { readonly id?: string }
+  readonly model?: { readonly id?: string; readonly variant?: string }
   readonly location?: { readonly directory?: string }
 }) {
-  return [basename(session.location?.directory ?? ""), session.agent ?? "default agent", session.model?.id]
+  return [basename(session.location?.directory ?? ""), session.agent ?? "default agent", model(session.model)]
     .filter(Boolean)
     .join(" · ")
 }

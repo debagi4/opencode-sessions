@@ -54,7 +54,7 @@ Every tool lives in the `sessions` tool namespace, so the model sees `sessions_<
 
 | Tool                 | What it does                                                        | Permission        |
 | -------------------- | ------------------------------------------------------------------- | ----------------- |
-| `sessions_list`      | Enumerate other sessions — id, directory, agent, model, idle time   | —                 |
+| `sessions_list`      | Enumerate other sessions — id, directory, agent, model#effort, idle | —                 |
 | `sessions_read`      | Read another session's recent transcript without disturbing it      | `sessions_read`   |
 | `sessions_send`      | Deliver a message to one independent session                        | `sessions_send`   |
 | `sessions_broadcast` | Deliver the same message to many independent sessions               | `sessions_send`   |
