@@ -16,7 +16,7 @@ export interface SessionLike {
   /** Set only once an agent is explicitly selected; absent means the default agent. */
   readonly agent?: string
   /** `variant` is the reasoning effort (e.g. xhigh, high, medium), or "default". */
-  readonly model?: { readonly id?: string; readonly variant?: string }
+  readonly model?: { readonly id?: string; readonly providerID?: string; readonly variant?: string }
   readonly title?: string
   readonly location?: { readonly directory?: string }
   readonly time?: { readonly updated?: number; readonly created?: number }

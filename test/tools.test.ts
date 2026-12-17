@@ -24,7 +24,14 @@ const state = {
   synthetic: [] as Record<string, unknown>[],
   created: [] as Record<string, unknown>[],
   syntheticFails: false,
+  modelQueries: [] as string[],
+  coldModels: 0,
 }
+
+const MODELS = [
+  { providerID: "openai", id: "gpt-6.2-sol", variants: [{ id: "low" }, { id: "xhigh" }] },
+  { providerID: "claude-agent", id: "opus", variants: [{ id: "high" }] },
+]
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -33,6 +40,11 @@ async function fakeService(url: string, init?: RequestInit) {
   const { pathname } = new URL(url)
   const method = init?.method ?? "GET"
   state.requests.push(`${method} ${pathname}`)
+  if (pathname === "/api/model") {
+    state.modelQueries.push(new URL(url).searchParams.get("location[directory]") ?? "")
+    // A directory the service has not loaded yet answers empty at first.
+    return json({ data: state.coldModels-- > 0 ? [] : MODELS })
+  }
   if (pathname === "/api/session/active")
     return state.activeFails ? json({}, 503) : json({ data: state.active })
   if (pathname === "/api/session" && method === "GET") return json({ data: [...state.sessions.values()] })
@@ -110,7 +122,9 @@ beforeEach(() => {
   state.synthetic = []
   state.created = []
   state.syntheticFails = false
-  put({ id: "ses_me", location: { directory: "/w/one" } })
+  state.modelQueries = []
+  state.coldModels = 0
+  put({ id: "ses_me", location: { directory: "/w/one" }, model: { providerID: "openai", id: "gpt-6.2-sol" } })
   put({ id: "ses_near", location: { directory: "/w/one" } })
   put({ id: "ses_far", location: { directory: "/w/two" } })
   put({ id: "ses_mine", location: { directory: "/w/two" }, metadata: startedMetadata("ses_me") })
@@ -161,6 +175,50 @@ describe("sessions_start", () => {
     await run("sessions_start", { directory: workdir, message: "go" })
     expect(state.created[0]).toMatchObject({ agent: "build", metadata: startedMetadata("ses_me") })
     expect(state.synthetic).toHaveLength(1)
+  })
+
+  it("leaves the model to the directory when none is chosen", async () => {
+    await run("sessions_start", { directory: workdir, message: "go" })
+    expect(state.created[0]).not.toHaveProperty("model")
+    expect(state.modelQueries).toEqual([])
+  })
+
+  it("starts on a chosen model and effort, checked against that directory's models", async () => {
+    const { content } = await run("sessions_start", {
+      directory: workdir,
+      message: "go",
+      model: "openai/gpt-6.2-sol",
+      effort: "xhigh",
+    })
+    expect(state.created[0]).toMatchObject({
+      model: { providerID: "openai", id: "gpt-6.2-sol", variant: "xhigh" },
+    })
+    expect(state.modelQueries).toEqual([workdir])
+    expect(content).toMatch(/with gpt-6.2-sol#xhigh/)
+  })
+
+  it("waits out the empty model list of a directory the service is still loading", async () => {
+    state.coldModels = 2
+    await run("sessions_start", { directory: workdir, message: "go", model: "opus" })
+    expect(state.modelQueries).toHaveLength(3)
+    expect(state.created[0]).toMatchObject({ model: { providerID: "claude-agent", id: "opus" } })
+  })
+
+  it("applies effort alone to the caller's own model", async () => {
+    await run("sessions_start", { directory: workdir, message: "go", effort: "low" })
+    expect(state.created[0]).toMatchObject({
+      model: { providerID: "openai", id: "gpt-6.2-sol", variant: "low" },
+    })
+  })
+
+  it("refuses a model or effort the directory does not offer, before creating anything", async () => {
+    await expect(run("sessions_start", { directory: workdir, message: "go", model: "nope" })).rejects.toThrow(
+      /no model "nope"/,
+    )
+    await expect(
+      run("sessions_start", { directory: workdir, message: "go", model: "opus", effort: "xhigh" }),
+    ).rejects.toThrow(/choose one of: high/)
+    expect(state.created).toEqual([])
   })
 
   it("refuses another agent by default, before creating anything", async () => {

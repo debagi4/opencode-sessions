@@ -45,7 +45,8 @@ import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { envelope, expectsReply, provenance, type ExpectsReply } from "./lib/envelope.ts"
-import { ago, basename, where } from "./lib/format.ts"
+import { ago, basename, model as formatModel, where } from "./lib/format.ts"
+import { chooseModel, type CatalogModel } from "./lib/models.ts"
 import { NAMESPACE, PERMISSION, TOOL, toolID, type ToolName } from "./lib/names.ts"
 import { startedBy, startedMetadata } from "./lib/ownership.ts"
 import { collectPages } from "./lib/paging.ts"
@@ -213,6 +214,32 @@ async function busy(id: string): Promise<boolean> {
   }
   return false
 }
+
+/**
+ * The models offered in a directory, which can differ by its configuration.
+ * The service answers an empty list while it is still loading a directory it
+ * has not served before, so an empty answer is retried for a few seconds
+ * before it is believed.
+ */
+async function catalog(directory: string): Promise<CatalogModel[]> {
+  const path = `/api/model?location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+  for (let attempt = 0; ; attempt++) {
+    const models: CatalogModel[] = await api(path).then(
+      (body) => body.data ?? [],
+      (error: unknown) => {
+        throw new Error(
+          `cannot list the models available in ${directory}, so a model or effort cannot be checked: ` +
+            `${(error as { message?: string } | undefined)?.message ?? "unknown error"}`,
+          { cause: error },
+        )
+      },
+    )
+    if (models.length || attempt >= CATALOG_RETRIES) return models
+    await new Promise((resolve) => setTimeout(resolve, CATALOG_RETRY_MS))
+  }
+}
+const CATALOG_RETRIES = 10
+const CATALOG_RETRY_MS = 400
 
 /** The parts of a delivery report that differ by timing and reply expectation. */
 function delivered(interrupt: boolean, mode: ExpectsReply) {
@@ -511,7 +538,8 @@ export default {
           "the user can open and continue. It uses that directory's configuration. No result comes " +
           `back automatically — it reports to you only if it chooses to message you with ${SEND}. ` +
           "When you need a result returned to this session, use a subagent instead. A session you " +
-          `start can later be deleted with ${DELETE}. It runs on this session's own agent.`,
+          `start can later be deleted with ${DELETE}. It runs on this session's own agent. Choose a model ` +
+          "and effort level to match the work — a cheaper model for routine tasks, more effort for hard ones.",
         input: {
           type: "object",
           properties: {
@@ -531,6 +559,20 @@ export default {
                 "Agent id for the new session. Defaults to this session's own agent, and must match it " +
                 'unless the "agents" option is "any".',
             },
+            model: {
+              type: "string",
+              description:
+                "Model as provider/id (e.g. openai/gpt-6.2-sol), or a bare id when only one provider has " +
+                `it, as ${LIST} shows it. A model#effort suffix is accepted. Defaults to the directory's ` +
+                "configured model; an unknown model is refused with the available ones.",
+            },
+            effort: {
+              type: "string",
+              description:
+                "Reasoning effort — the model's variant, usually one of none, minimal, low, medium, high, " +
+                "xhigh, max; models differ in which they offer. Without model, it applies to this " +
+                "session's own model. Defaults to the model's default.",
+            },
           },
           required: ["directory", "message"],
         },
@@ -541,6 +583,8 @@ export default {
             expects_reply?: ExpectsReply
             title?: string
             agent?: string
+            model?: string
+            effort?: string
           },
           context: SenderContext,
         ) => {
@@ -569,6 +613,15 @@ export default {
               `${START} runs new sessions on this session's own agent (${context.agent}), not ${agent}. ` +
                 'Set the opencode-sessions "agents" option to "any" to allow other agents.',
             )
+          const model =
+            input.model?.trim() || input.effort?.trim()
+              ? chooseModel({
+                  model: input.model,
+                  effort: input.effort,
+                  current: self.model,
+                  catalog: await catalog(input.directory),
+                })
+              : undefined
           rateLimit(ctx, "start", context.sessionID)
 
           const mode = expectsReply(input.expects_reply)
@@ -576,6 +629,7 @@ export default {
             location: { directory: input.directory },
             metadata: startedMetadata(context.sessionID),
             agent,
+            ...(model ? { model } : {}),
             ...(input.title ? { title: input.title } : {}),
           })
 
@@ -605,7 +659,9 @@ export default {
 
           return {
             content:
-              `Started ${id} in ${input.directory} on the ${agent} agent and sent ` +
+              `Started ${id} in ${input.directory} on the ${agent} agent` +
+              (model ? ` with ${formatModel(model)}` : "") +
+              " and sent " +
               `the opening message. It is a normal session — you can ${READ} it, and ${DELETE} it when ` +
               "it is no longer needed. " +
               (mode === "no" ? "You said no reply is expected." : "Any reply will arrive here as a message."),

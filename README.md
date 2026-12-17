@@ -185,6 +185,20 @@ capable as the agent it runs on — and without a guard, a `plan` session could 
 - If the opening message fails after the session is created, the error names the new
   session, so the agent can message or delete it instead of starting a duplicate.
 
+The caller can pick the new session's **model** and **effort**:
+
+- `model` is `provider/id` (`openai/gpt-6.2-sol`), or a bare id when only one provider
+  offers it (`opus`), as `sessions_list` shows it. A `model#effort` suffix also works.
+- `effort` is the model's variant — usually `low` … `max`, though models differ in what
+  they offer (some have `none` or `thinking`, some have none). Given without `model`, it
+  applies to the caller's own model.
+- Both are checked against the models available in the new session's directory, before
+  anything is created; an unknown model or unsupported effort is refused with the valid
+  choices. With neither, the directory's configured default applies, as before.
+
+Model choice is not policed — it is a cost question, not a permission one. If you want a
+say in it, set `sessions_start` to `ask`.
+
 ### Deleting sessions
 
 `sessions_delete` deletes permanently, child sessions included, so it is narrow by
