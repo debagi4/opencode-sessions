@@ -11,6 +11,8 @@
 export interface SessionLike {
   readonly id: string
   readonly parentID?: string
+  /** Set on a session forked from another; names the source session. */
+  readonly fork?: { readonly sessionID?: string }
   /** Set only once an agent is explicitly selected; absent means the default agent. */
   readonly agent?: string
   /** `variant` is the reasoning effort (e.g. xhigh, high, medium), or "default". */

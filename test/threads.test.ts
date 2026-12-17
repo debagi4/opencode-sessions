@@ -18,6 +18,26 @@ const outbound = (to: string, message: string, created: number) => ({
   ],
 })
 
+/** One assistant message holding a single tool call in the given state. */
+const call = (name: string, status: string, input: Record<string, unknown>) => ({
+  type: "assistant",
+  time: { created: 1 },
+  content: [{ type: "tool", name, state: { status, input } }],
+})
+
+/** A completed broadcast call with the given result text. */
+const broadcast = (input: Record<string, unknown>, result: string) => ({
+  type: "assistant",
+  time: { created: 7 },
+  content: [
+    {
+      type: "tool",
+      name: "sessions_broadcast",
+      state: { status: "completed", input, content: [{ type: "text", text: result }] },
+    },
+  ],
+})
+
 describe("threads", () => {
   it("returns nothing for empty or missing input", () => {
     expect(threads([])).toEqual([])
@@ -130,7 +150,7 @@ describe("threads", () => {
     ])
   })
 
-  it("threads an addressed broadcast to each recipient and skips an unaddressed one", () => {
+  it("threads an addressed broadcast without a readable result to each addressed recipient", () => {
     const messages = [
       {
         type: "assistant",
@@ -152,5 +172,41 @@ describe("threads", () => {
     ).toEqual(["ses_a", "ses_b"])
     for (const thread of threads(messages))
       expect(thread.entries).toEqual([{ direction: "out", text: "status?", time: 5 }])
+  })
+
+  // The bug: a refused, rate-limited or still-running send showed as sent.
+  it("ignores send and broadcast calls that did not complete", () => {
+    expect(
+      threads([
+        call("sessions_send", "error", { to: "ses_a", message: "x" }),
+        call("sessions_send", "running", { to: "ses_b", message: "x" }),
+        call("sessions_broadcast", "error", { to: ["ses_c"], message: "x" }),
+        call("sessions_send", "completed", { to: "ses_d", message: "x" }),
+      ]).map((thread) => thread.peerID),
+    ).toEqual(["ses_d"])
+  })
+
+  it("threads a broadcast only to the recipients its result reports as reached", () => {
+    const result = [
+      "Broadcast to 3 session(s):",
+      "ses_a [w · default agent · luna] — sent",
+      "ses_b — failed: ses_b works in /w/two, outside this session's /w/one.",
+      "ses_c — no such session",
+      "It is in that session's inbox and will be picked up when it finishes what it is doing.",
+    ].join("\n")
+    expect(
+      threads([broadcast({ to: ["ses_a", "ses_b", "ses_c"], message: "hi" }, result)]).map((t) => t.peerID),
+    ).toEqual(["ses_a"])
+  })
+
+  it("threads an all=true broadcast to whoever its result names, and reads older 'delivered' results", () => {
+    const result = ["Broadcast via queue to 2 session(s):", "ses_a [w] — delivered", "ses_b [w] — sent"].join(
+      "\n",
+    )
+    expect(
+      threads([broadcast({ all: true, message: "hi" }, result)])
+        .map((t) => t.peerID)
+        .toSorted(),
+    ).toEqual(["ses_a", "ses_b"])
   })
 })

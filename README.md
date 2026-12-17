@@ -110,9 +110,12 @@ shared flat id space, so neither core nor another plugin can collide with them.
   running/idle dot. Click through to the thread. Toggle it from the command palette.
 
 Threads are derived live from the session's own messages — inbound ones are synthetic
-messages tagged with sender provenance, outbound ones are `sessions_send` calls (and
-`sessions_broadcast` calls with an explicit `to` list). Nothing extra is stored, so
-history survives exactly as long as the session does. Threads written by earlier
+messages tagged with sender provenance, outbound ones are completed `sessions_send` and
+`sessions_broadcast` calls. A failed, denied or rate-limited call sent nothing and is not
+shown, and a broadcast is threaded only to the recipients its result reports as reached.
+Nothing extra is stored, so history survives exactly as long as the session does. A
+revert removes the reverted messages from the thread too. Very long sessions show their
+newest 5,000 messages. Threads written by earlier
 versions of this plugin, under its earlier tool names, still read correctly.
 
 ## Configuration
@@ -127,10 +130,13 @@ All optional, in the `options` of the plugin's entry:
       "options": {
         "accept": "same-directory",
         "start": true,
+        "agents": "same",
+        "nested": false,
         "fanout": 10,
         "rates": {
           "send": { "limit": 20, "minutes": 5 },
           "broadcast": { "limit": 3, "minutes": 2 },
+          "start": { "limit": 5, "minutes": 10 },
         },
       },
     },
@@ -138,21 +144,39 @@ All optional, in the `options` of the plugin's entry:
 }
 ```
 
-| Option   | Default            | Meaning                                                                           |
-| -------- | ------------------ | --------------------------------------------------------------------------------- |
-| `accept` | `"same-directory"` | Which existing sessions may be messaged: `"any"`, `"same-directory"`, or `"none"` |
-| `start`  | `false`            | Whether to register `sessions_start` and `sessions_delete`                        |
-| `fanout` | `10`               | Maximum `sessions_broadcast` recipients                                           |
-| `rates`  | see above          | Per-sending-session budgets                                                       |
+| Option   | Default            | Meaning                                                                                    |
+| -------- | ------------------ | ------------------------------------------------------------------------------------------ |
+| `accept` | `"same-directory"` | Which existing sessions may be messaged and read: `"any"`, `"same-directory"`, or `"none"` |
+| `start`  | `false`            | Whether to register `sessions_start` and `sessions_delete`                                 |
+| `agents` | `"same"`           | Whether `sessions_start` may run an agent other than the caller's own (`"any"`)            |
+| `nested` | `false`            | Whether a session that was itself started may start more                                   |
+| `fanout` | `10`               | Maximum `sessions_broadcast` recipients                                                    |
+| `rates`  | see above          | Per-session budgets for sending, broadcasting and starting                                 |
 
 `accept` defaults to the guarded option so an agent can't reach into an unrelated
-project until you say so. `sessions_start` is deliberately _not_ bound by it — starting
+project until you say so — by message or by reading its transcript. `"none"` turns off
+messaging; reading stays scoped to the same directory. A caller the service can't
+identify is refused rather than treated as unrestricted. `sessions_start` is deliberately _not_ bound by it — starting
 your own session somewhere else interrupts nobody. A session it starts and the session that
 started it may always message each other, whatever the directories — starting it was
 the consent, and a started session that could not report back would be useless. Only
 `"none"` overrides that. Session lifecycle is off by default
 and has its own permissions because many users will want messaging without
 model-created sessions.
+
+### Starting sessions
+
+Every OpenCode agent's rules begin by allowing everything, so a started session is as
+capable as the agent it runs on — and without a guard, a `plan` session could start a
+`build` session to make the edits it may not make itself. So, by default:
+
+- A started session runs on the **caller's own agent**. Naming another is refused unless
+  `agents` is `"any"`.
+- A started session **cannot start sessions of its own** unless `nested` is `true`, and
+  subagent sessions cannot start sessions at all. That, plus the `start` rate limit, is
+  what stops a chain of sessions each starting the next.
+- If the opening message fails after the session is created, the error names the new
+  session, so the agent can message or delete it instead of starting a duplicate.
 
 ### Deleting sessions
 
@@ -162,9 +186,11 @@ design:
 - It deletes only sessions the **calling session started** with `sessions_start`. The
   new session's own metadata records who started it; anything else is refused, so an
   agent can clean up after itself but can never delete a conversation you, or another
-  agent, own.
-- It refuses a running session unless called with `force: true`, which interrupts the
-  session first.
+  agent, own. OpenCode copies metadata into forks and subagent sessions, so neither
+  counts: fork a started session to continue it yourself, and the fork is yours.
+- It refuses a session that is running, or has a running subagent, unless called with
+  `force: true`, which interrupts it first. If the running status can't be read, it
+  refuses rather than guessing.
 - It never deletes the calling session.
 
 ### Permissions
@@ -183,6 +209,14 @@ v1 key and is silently ignored):
 }
 ```
 
+Unmatched actions fall through to each agent's opening allow-everything rule, so without
+rules like these every tool runs unprompted. `ask` for `sessions_start` and
+`sessions_delete` is the recommended minimum when `start` is on.
+
+Upgrading from a version that used `peer_*` tools: the permission actions were renamed
+with them (`peer_read` → `sessions_read`, `peer_send` → `sessions_send`). Rules still
+naming the old actions match nothing, so rename them.
+
 Send and broadcast share the single `sessions_send` action, the way `edit`, `write` and
 `apply_patch` share `edit`. This is not tidiness — during development, denying only the
 single-recipient tool left broadcast enabled, the agent reached for it instead, sessions
@@ -195,8 +229,7 @@ other routes for ordinary sending.
 
 - **Rate limits bound speed, not depth.** A real exchange runs many turns and never
   approaches them; two agents looping hit them in seconds. Counters are in memory and
-  reset when the plugin reloads. `sessions_start` is unlimited — it creates work rather
-  than trading messages, so it can't be the thing that loops.
+  reset when the plugin reloads.
 - **`accept` is cooperative, not enforced.** It's the receiving side's policy applied by
   the _sender_, because a synthetic message is injected straight into the target — the
   recipient never runs code that could refuse it. Within one user's service that's
@@ -206,7 +239,13 @@ other routes for ordinary sending.
   still choose to answer. The rate limits are the backstop.
 - **`sessions_list` with `all: true`** shows sessions that `sessions_send` will then
   refuse under the default `accept`. That's deliberate: seeing what exists is harmless,
-  and the error says how to allow it.
+  and the error says how to allow it. Without `all`, it lists this directory plus every
+  session you started, wherever it is. It shows the 40 most recently active and says how
+  many more there are.
+- **"Sent" means queued in the recipient's inbox.** A session with a staged revert
+  doesn't wake for new input, so a message to it waits until the revert is resolved.
+- **Message bodies can't forge an envelope.** A body containing this plugin's tags has
+  them defused, so it can't pose as a message from another session.
 - **Reply depth is unlimited by design.** The useful answer is often several turns in.
 
 ## Development

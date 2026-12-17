@@ -8,7 +8,11 @@ beforeEach(resetBuckets)
 
 describe("RATES", () => {
   it("keeps the shipped defaults", () => {
-    expect(RATES).toEqual({ send: { limit: 20, minutes: 5 }, broadcast: { limit: 3, minutes: 2 } })
+    expect(RATES).toEqual({
+      send: { limit: 20, minutes: 5 },
+      broadcast: { limit: 3, minutes: 2 },
+      start: { limit: 5, minutes: 10 },
+    })
   })
 })
 
@@ -66,5 +70,20 @@ describe("rateLimit", () => {
     for (let i = 0; i < 3; i++) rateLimit({}, "broadcast", "ses_a", START)
     resetBuckets()
     expect(() => rateLimit({}, "broadcast", "ses_a", START)).not.toThrow()
+  })
+
+  // A chain of sessions each starting the next is the runaway this bounds.
+  it("budgets session starts separately: five per ten minutes", () => {
+    for (let i = 0; i < 5; i++) rateLimit({}, "start", "ses_a", START)
+    expect(() => rateLimit({}, "start", "ses_a", START)).toThrow(
+      /sessions_start is rate limited to 5 per 10 minutes/,
+    )
+    expect(() => rateLimit({}, "send", "ses_a", START)).not.toThrow()
+  })
+
+  it("floors fractional limits instead of rounding them up", () => {
+    const ctx = { options: { rates: { broadcast: { limit: 2.5, minutes: 1 } } } }
+    for (let i = 0; i < 2; i++) rateLimit(ctx, "broadcast", "ses_a", START)
+    expect(() => rateLimit(ctx, "broadcast", "ses_a", START)).toThrow(/rate limited to 2 per 1 minute /)
   })
 })

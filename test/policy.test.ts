@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { startedMetadata } from "../src/lib/ownership.ts"
-import { assertDeliverable, policy } from "../src/lib/policy.ts"
+import { assertDeliverable, assertReadable, policy } from "../src/lib/policy.ts"
 import type { SessionLike } from "../src/lib/types.ts"
 
 const here: SessionLike = { id: "ses_self", location: { directory: "/w/one" } }
@@ -8,9 +8,21 @@ const near: SessionLike = { id: "ses_near", location: { directory: "/w/one" } }
 const far: SessionLike = { id: "ses_far", location: { directory: "/w/two" } }
 
 describe("policy", () => {
-  it("defaults to same-directory, fanout 10, session start disabled", () => {
-    expect(policy({})).toEqual({ accept: "same-directory", start: false, fanout: 10 })
-    expect(policy({ options: {} })).toEqual({ accept: "same-directory", start: false, fanout: 10 })
+  it("defaults to same-directory, fanout 10, session start disabled, same agent, no nesting", () => {
+    const defaults = { accept: "same-directory", start: false, agents: "same", nested: false, fanout: 10 }
+    expect(policy({})).toEqual(defaults)
+    expect(policy({ options: {} })).toEqual(defaults)
+  })
+
+  it("only widens agents and nesting on an explicit value", () => {
+    expect(policy({ options: { agents: "any", nested: true } })).toMatchObject({
+      agents: "any",
+      nested: true,
+    })
+    expect(policy({ options: { agents: "all", nested: "yes" } })).toMatchObject({
+      agents: "same",
+      nested: false,
+    })
   })
 
   it("accepts the three known accept values", () => {
@@ -60,9 +72,13 @@ describe("assertDeliverable", () => {
     expect(() => assertDeliverable(ctx, here, far)).toThrow(/cross-session messaging is disabled/)
   })
 
-  it("allows delivery when the sender's own directory is unknown", () => {
-    expect(() => assertDeliverable({}, undefined, far)).not.toThrow()
-    expect(() => assertDeliverable({}, { id: "ses_self" }, far)).not.toThrow()
+  // Fail closed: an unknown sender directory used to skip the check entirely.
+  it("refuses when the sender's own directory is unknown", () => {
+    expect(() => assertDeliverable({}, { id: "ses_self" }, far)).toThrow(
+      /cannot determine this session's directory/,
+    )
+    expect(() => assertDeliverable({}, { id: "ses_self" }, near)).toThrow(/cannot determine/)
+    expect(() => assertDeliverable({ options: { accept: "any" } }, { id: "ses_self" }, far)).not.toThrow()
   })
 
   it("names 'another directory' when the target has none", () => {
@@ -97,5 +113,43 @@ describe("assertDeliverable", () => {
       metadata: startedMetadata(here.id),
     }
     expect(() => assertDeliverable({ options: { accept: "none" } }, here, started)).toThrow(/disabled/)
+  })
+
+  it("does not let a fork of a started session borrow the starter exception", () => {
+    const fork: SessionLike = {
+      id: "ses_fork",
+      location: { directory: "/w/two" },
+      metadata: startedMetadata(here.id),
+      fork: { sessionID: "ses_child" },
+    }
+    expect(() => assertDeliverable({}, here, fork)).toThrow(/outside this session's/)
+  })
+})
+
+describe("assertReadable", () => {
+  it("reads within the directory, and refuses another by default", () => {
+    expect(() => assertReadable({}, here, near)).not.toThrow()
+    expect(() => assertReadable({}, here, far)).toThrow(/only reads sessions in the same directory/)
+  })
+
+  it("reads anywhere with accept any, and a started session anywhere", () => {
+    expect(() => assertReadable({ options: { accept: "any" } }, here, far)).not.toThrow()
+    const started: SessionLike = {
+      id: "ses_c",
+      location: { directory: "/w/two" },
+      metadata: startedMetadata(here.id),
+    }
+    expect(() => assertReadable({}, here, started)).not.toThrow()
+  })
+
+  // accept "none" turns off messaging; reading stays scoped like the default.
+  it("keeps reading same-directory sessions when accept is none", () => {
+    const ctx = { options: { accept: "none" } }
+    expect(() => assertReadable(ctx, here, near)).not.toThrow()
+    expect(() => assertReadable(ctx, here, far)).toThrow(/same directory/)
+  })
+
+  it("refuses when the reader's directory is unknown", () => {
+    expect(() => assertReadable({}, { id: "ses_self" }, near)).toThrow(/cannot determine/)
   })
 })

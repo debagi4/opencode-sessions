@@ -23,11 +23,15 @@
  *
  *   accept  "same-directory" (default) | "any" | "none"
  *           which existing sessions may be messaged
+ *   accept  also scopes sessions_read; "none" disables messaging, not reading
  *   start   register sessions_start and sessions_delete (default false)
+ *   agents  "same" (default) | "any" — whether sessions_start may run an agent
+ *           other than the caller's own; "same" stops a plan session starting
+ *           a build session to make the edits it may not
+ *   nested  let a session that was itself started start more (default false)
  *   fanout  maximum sessions_broadcast recipients (default 10)
- *   rates   per-session send budgets, e.g. { "broadcast": { "limit": 3, "minutes": 2 } }
- *           defaults: send 20/5m, broadcast 3/2m. sessions_start is not rate
- *           limited — it creates work rather than trading messages.
+ *   rates   per-session budgets, e.g. { "broadcast": { "limit": 3, "minutes": 2 } }
+ *           defaults: send 20/5m, broadcast 3/2m, start 5/10m
  *
  * Delivery rides OpenCode's durable session inbox. By default a message lands
  * when the recipient finishes what it is doing; `interrupt: true` ("steer" to
@@ -45,7 +49,7 @@ import { ago, basename, where } from "./lib/format.ts"
 import { NAMESPACE, PERMISSION, TOOL, toolID, type ToolName } from "./lib/names.ts"
 import { startedBy, startedMetadata } from "./lib/ownership.ts"
 import { collectPages } from "./lib/paging.ts"
-import { assertDeliverable, policy } from "./lib/policy.ts"
+import { assertDeliverable, assertReadable, policy } from "./lib/policy.ts"
 import { rateLimit } from "./lib/rate.ts"
 import { render } from "./lib/transcript.ts"
 import type { SenderContext, SessionLike } from "./lib/types.ts"
@@ -161,18 +165,61 @@ const sessions = (): Promise<SessionLike[]> =>
     SESSION_PAGE,
   )
 
+/** One session by id, straight from the service. */
+const session = (id: string): Promise<SessionLike> =>
+  api(`/api/session/${encodeURIComponent(id)}`).then((body) => body.data ?? body)
+
+/**
+ * The calling session. Directory scoping needs it, so an unidentifiable caller
+ * is refused rather than treated as unrestricted.
+ */
+const caller = (context: SenderContext) =>
+  session(context.sessionID).catch((error: unknown) => {
+    throw new Error(
+      `cannot look up this session (${context.sessionID}) in the opencode service, so cross-session ` +
+        `tools are refused: ${(error as { message?: string } | undefined)?.message ?? "unknown error"}`,
+    )
+  })
+
+/** A session the model named, with a "not found" it can act on. */
+const named = (id: string) =>
+  session(id).catch((error: unknown) => {
+    if ((error as { message?: string } | undefined)?.message === "no such session")
+      throw new Error(`no session with id ${id} — call ${LIST} for current ids`)
+    throw error
+  })
+
 // `/api/session/active` returns { data: { [sessionID]: { type: "running" } } }.
-const running = (): Promise<Record<string, unknown>> =>
-  api("/api/session/active")
-    .then((body) => body.data ?? {})
-    .catch(() => ({}))
+const active = (): Promise<Record<string, unknown>> =>
+  api("/api/session/active").then((body) => body.data ?? {})
+
+/** Running sessions, for display only: an unreachable status endpoint just shows none. */
+const running = () => active().catch(() => ({}) as Record<string, unknown>)
+
+/**
+ * Whether `id` or any session beneath it is running. Deleting a session takes
+ * its subagent sessions with it, so a busy subagent makes the parent busy too.
+ * Errors propagate: on the delete path an unknown status must refuse, not pass.
+ */
+async function busy(id: string): Promise<boolean> {
+  const now = await active()
+  if (now[id]) return true
+  for (const runner of Object.keys(now)) {
+    let current: string | undefined = runner
+    for (let depth = 0; current && depth < 8; depth++) {
+      current = (await session(current).catch(() => undefined))?.parentID
+      if (current === id) return true
+    }
+  }
+  return false
+}
 
 /** The parts of a delivery report that differ by timing and reply expectation. */
 function delivered(interrupt: boolean, mode: ExpectsReply) {
   return [
     interrupt
-      ? "It will reach that session at its next safe point between steps."
-      : "It will be picked up when that session finishes what it is doing.",
+      ? "It is in that session's inbox and will reach it at its next safe point between steps."
+      : "It is in that session's inbox and will be picked up when it finishes what it is doing.",
     mode === "no"
       ? "You said no reply is expected."
       : "Any reply arrives as a message in this session — end your turn rather than waiting for it.",
@@ -206,22 +253,24 @@ export default {
               type: "boolean",
               description:
                 "Include subagent sessions and sessions from other directories. Defaults to false, " +
-                "which lists only top-level sessions in this session's directory.",
+                "which lists top-level sessions in this session's directory plus every session you " +
+                "started, wherever it is.",
             },
           },
         },
         execute: async (input: { all?: boolean }, context: SenderContext) => {
-          const [all, active] = await Promise.all([sessions(), running()])
-          const self = all.find((s: SessionLike) => s.id === context.sessionID)
+          const [self, all, now] = await Promise.all([caller(context), sessions(), running()])
 
-          const peers = all
-            .filter((s: SessionLike) => s.id !== context.sessionID)
-            .filter((s: SessionLike) => input.all || !s.parentID)
+          const matched = all
+            .filter((s: SessionLike) => s.id !== self.id)
             .filter(
-              (s: SessionLike) => input.all || !self || s.location?.directory === self.location?.directory,
+              (s: SessionLike) =>
+                input.all ||
+                startedBy(s) === self.id ||
+                (!s.parentID && s.location?.directory === self.location?.directory),
             )
             .toSorted((a: SessionLike, b: SessionLike) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
-            .slice(0, SESSION_LIMIT)
+          const peers = matched.slice(0, SESSION_LIMIT)
 
           if (peers.length === 0)
             return {
@@ -232,14 +281,17 @@ export default {
 
           const lines = peers.map((s: SessionLike) => {
             const tags = [
-              active[s.id] ? "running" : "",
+              now[s.id] ? "running" : "",
               s.parentID ? "subagent" : "",
-              startedBy(s) === context.sessionID ? "started by you" : "",
+              startedBy(s) === self.id ? "started by you" : "",
               ago(s.time?.updated),
             ].filter(Boolean)
             return `${s.id}  [${where(s)}] (${tags.join(", ")})  ${s.title ?? ""}`
           })
 
+          const hidden = matched.length - peers.length
+          if (hidden > 0)
+            lines.push(`(${hidden} more not shown — the ${SESSION_LIMIT} most recently active are listed)`)
           return { content: lines.join("\n") }
         },
       })(tools)
@@ -249,8 +301,9 @@ export default {
           "Read another session's recent conversation without disturbing it: no side effects, and it " +
           "works while the session is busy. Prefer it to messaging whenever the answer is already in " +
           "that session's history. Shows user and assistant text, messages from other sessions, and " +
-          "shell commands collapsed to one line; reasoning and other tool calls are omitted. Works on " +
-          `any session id from ${LIST}, including subagents (all=true).`,
+          "shell commands collapsed to one line; reasoning and other tool calls are omitted. Reaches " +
+          "the same sessions messaging does: this directory's (subagents included), and any session " +
+          'you started — elsewhere only if the "accept" option is "any".',
         input: {
           type: "object",
           properties: {
@@ -265,6 +318,9 @@ export default {
         execute: async (input: { session: string; limit?: number }, context: SenderContext) => {
           if (input.session === context.sessionID)
             throw new Error(`${READ} cannot target the current session; you already have its history`)
+
+          const [self, peer] = await Promise.all([caller(context), named(input.session)])
+          assertReadable(ctx, self, peer)
 
           const limit = Math.min(Math.max(Math.floor(input.limit ?? 10), 1), 50)
           const body = await api(
@@ -325,14 +381,10 @@ export default {
 
           const interrupt = input.interrupt === true
           const mode = expectsReply(input.expects_reply)
-          const all = await sessions()
-          const target = all.find((s: SessionLike) => s.id === input.to)
-          if (!target) throw new Error(`no session with id ${input.to} — call ${LIST} for current ids`)
-
-          const self = all.find((s: SessionLike) => s.id === context.sessionID)
-          assertDeliverable(ctx, self, target)
+          const [self, recipient] = await Promise.all([caller(context), named(input.to)])
+          assertDeliverable(ctx, self, recipient)
           rateLimit(ctx, "send", context.sessionID)
-          const from = basename(self?.location?.directory ?? "")
+          const from = basename(self.location?.directory ?? "")
 
           await ctx.session.synthetic({
             sessionID: input.to,
@@ -344,7 +396,7 @@ export default {
           })
 
           return {
-            content: `Delivered to ${input.to} [${where(target)}]. ${delivered(interrupt, mode)}`,
+            content: `Sent to ${input.to} [${where(recipient)}]. ${delivered(interrupt, mode)}`,
           }
         },
       })(tools)
@@ -395,19 +447,20 @@ export default {
 
           const interrupt = input.interrupt === true
           const mode = expectsReply(input.expects_reply)
-          const all = await sessions()
-          const self = all.find((s: SessionLike) => s.id === context.sessionID)
+          const self = await caller(context)
 
           const targets: BroadcastTarget[] = (
             input.to?.length
-              ? input.to.map((id) => all.find((s: SessionLike) => s.id === id) ?? { id, missing: true })
-              : all.filter(
-                  (s: SessionLike) =>
-                    s.id !== context.sessionID &&
-                    !s.parentID &&
-                    (!self || s.location?.directory === self.location?.directory),
+              ? await Promise.all(
+                  // Each named recipient once, however often it was listed.
+                  [...new Set(input.to)].map((id) =>
+                    session(id).catch((): BroadcastTarget => ({ id, missing: true })),
+                  ),
                 )
-          ).filter((s: BroadcastTarget) => s.id !== context.sessionID)
+              : (await sessions()).filter(
+                  (s: SessionLike) => !s.parentID && s.location?.directory === self.location?.directory,
+                )
+          ).filter((s: BroadcastTarget) => s.id !== self.id)
 
           if (targets.length === 0) return { content: "No recipients matched — nothing was sent." }
 
@@ -418,7 +471,7 @@ export default {
             )
 
           rateLimit(ctx, "broadcast", context.sessionID)
-          const from = basename(self?.location?.directory ?? "")
+          const from = basename(self.location?.directory ?? "")
           const results = await Promise.all(
             targets.map(async (target: BroadcastTarget) => {
               if (target.missing) return `${target.id} — no such session`
@@ -432,7 +485,7 @@ export default {
                   metadata: { ...provenance(context, self, mode), broadcast: true },
                   text: envelope(context, from, input.message, mode),
                 })
-                return `${target.id} [${where(target)}] — delivered`
+                return `${target.id} [${where(target)}] — sent`
               } catch (error: unknown) {
                 return `${target.id} — failed: ${(error as { message?: string } | undefined)?.message ?? "unknown error"}`
               }
@@ -458,7 +511,7 @@ export default {
           "the user can open and continue. It uses that directory's configuration. No result comes " +
           `back automatically — it reports to you only if it chooses to message you with ${SEND}. ` +
           "When you need a result returned to this session, use a subagent instead. A session you " +
-          `start can later be deleted with ${DELETE}.`,
+          `start can later be deleted with ${DELETE}. It runs on this session's own agent.`,
         input: {
           type: "object",
           properties: {
@@ -474,7 +527,9 @@ export default {
             },
             agent: {
               type: "string",
-              description: "Optional agent id, e.g. build or plan. Defaults to the host default.",
+              description:
+                "Agent id for the new session. Defaults to this session's own agent, and must match it " +
+                'unless the "agents" option is "any".',
             },
           },
           required: ["directory", "message"],
@@ -494,32 +549,63 @@ export default {
           if (!statSync(input.directory, { throwIfNoEntry: false })?.isDirectory())
             throw new Error(`no such directory: ${input.directory}`)
 
+          const rules = policy(ctx)
+          // Everything that can refuse runs before anything is created.
+          const self = await caller(context)
+          if (self.parentID)
+            throw new Error(
+              `${START} is not available to subagent sessions; only a top-level session can start another`,
+            )
+          if (startedBy(self) && !rules.nested)
+            throw new Error(
+              `this session was itself started with ${START}, so it cannot start more — that is how a ` +
+                'chain of sessions runs away. Set the opencode-messaging "nested" option to allow it.',
+            )
+          // Every agent's rules begin with allow-all, so a started session on a
+          // more capable agent would do what the caller's own agent may not.
+          const agent = input.agent ?? context.agent
+          if (rules.agents === "same" && agent !== context.agent)
+            throw new Error(
+              `${START} runs new sessions on this session's own agent (${context.agent}), not ${agent}. ` +
+                'Set the opencode-messaging "agents" option to "any" to allow other agents.',
+            )
+          rateLimit(ctx, "start", context.sessionID)
+
           const mode = expectsReply(input.expects_reply)
           const created = await ctx.session.create({
             location: { directory: input.directory },
             metadata: startedMetadata(context.sessionID),
+            agent,
             ...(input.title ? { title: input.title } : {}),
-            ...(input.agent ? { agent: input.agent } : {}),
           })
 
           const id = created?.id ?? created?.data?.id
           if (!id) throw new Error("session was created but no id was returned")
+          const from = basename(self.location?.directory ?? "")
 
-          const self = (await sessions()).find((s: SessionLike) => s.id === context.sessionID)
-          const from = basename(self?.location?.directory ?? "")
-
-          await ctx.session.synthetic({
-            sessionID: id,
-            description: `Opening message from ${from}/${context.agent}`,
-            delivery: "queue",
-            resume: true,
-            metadata: { ...provenance(context, self, mode), started: true },
-            text: envelope(context, from, input.message, mode),
-          })
+          // The session exists from here on: any failure must name it, or a
+          // retry would leave this one behind as an unknown, empty duplicate.
+          try {
+            await ctx.session.synthetic({
+              sessionID: id,
+              description: `Opening message from ${from}/${context.agent}`,
+              delivery: "queue",
+              resume: true,
+              metadata: { ...provenance(context, self, mode), started: true },
+              text: envelope(context, from, input.message, mode),
+            })
+          } catch (error: unknown) {
+            throw new Error(
+              `started ${id} in ${input.directory}, but its opening message failed: ` +
+                `${(error as { message?: string } | undefined)?.message ?? "unknown error"}. The session ` +
+                `exists — send it the message with ${SEND} to="${id}", or ${DELETE} it. Do not start another.`,
+              { cause: error },
+            )
+          }
 
           return {
             content:
-              `Started ${id} in ${input.directory}${input.agent ? ` on the ${input.agent} agent` : ""} and sent ` +
+              `Started ${id} in ${input.directory} on the ${agent} agent and sent ` +
               `the opening message. It is a normal session — you can ${READ} it, and ${DELETE} it when ` +
               "it is no longer needed. " +
               (mode === "no" ? "You said no reply is expected." : "Any reply will arrive here as a message."),
@@ -531,8 +617,8 @@ export default {
         description:
           `Permanently delete a session that this session started with ${START}, along with its ` +
           "subagent sessions. Use it to clean up sessions whose work is finished. It refuses any " +
-          "session this one did not start, and a running session unless force is set. This cannot " +
-          "be undone.",
+          "session this one did not start (including forks of one it did), and a session that is " +
+          "running or has a running subagent unless force is set. This cannot be undone.",
         input: {
           type: "object",
           properties: {
@@ -552,21 +638,33 @@ export default {
             throw new Error(`${DELETE} cannot delete the current session`)
 
           const id = encodeURIComponent(input.session)
-          const target: SessionLike = await api(`/api/session/${id}`).then((body) => body.data ?? body)
-          if (startedBy(target) !== context.sessionID)
+          const doomed = await named(input.session)
+          if (startedBy(doomed) !== context.sessionID)
             throw new Error(
               `${input.session} was not started by this session, so ${DELETE} will not delete it. ` +
                 `It only deletes sessions this session created with ${START}.`,
             )
 
-          if ((await running())[input.session]) {
+          // DELETE interrupts running work itself, so this check is the only
+          // thing standing between an unforced call and lost work: it must
+          // fail closed, which busy() does by letting status errors through.
+          const working = await busy(input.session).catch((error: unknown) => {
+            throw new Error(
+              `cannot tell whether ${input.session} is running, so it was not deleted: ` +
+                `${(error as { message?: string } | undefined)?.message ?? "unknown error"}`,
+            )
+          })
+          if (working) {
             if (!input.force)
-              throw new Error(`${input.session} is running. Pass force: true to interrupt and delete it.`)
+              throw new Error(
+                `${input.session} is running, or one of its subagents is. Pass force: true to interrupt ` +
+                  "and delete it.",
+              )
             await api(`/api/session/${id}/interrupt`, "POST")
           }
 
           await api(`/api/session/${id}`, "DELETE")
-          return { content: `Deleted ${input.session} [${where(target)}] and its subagent sessions.` }
+          return { content: `Deleted ${input.session} [${where(doomed)}] and its subagent sessions.` }
         },
       })(tools)
     })

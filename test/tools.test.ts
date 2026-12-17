@@ -1,0 +1,261 @@
+/**
+ * The tools' execute paths against an in-memory stand-in for the OpenCode
+ * service. The pure modules have their own tests; these cover how the tools
+ * combine them — in particular the destructive and privilege-sensitive paths
+ * (delete, start), which must fail closed and must never be exercised against
+ * a real service.
+ */
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { startedMetadata } from "../src/lib/ownership.ts"
+import type { SessionLike } from "../src/lib/types.ts"
+
+type Tool = {
+  execute: (input: any, context: { sessionID: string; agent: string }) => Promise<{ content: string }>
+}
+
+const state = {
+  sessions: new Map<string, SessionLike>(),
+  active: {} as Record<string, unknown>,
+  activeFails: false,
+  requests: [] as string[],
+  synthetic: [] as Record<string, unknown>[],
+  created: [] as Record<string, unknown>[],
+  syntheticFails: false,
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+
+async function fakeService(url: string, init?: RequestInit) {
+  const { pathname } = new URL(url)
+  const method = init?.method ?? "GET"
+  state.requests.push(`${method} ${pathname}`)
+  if (pathname === "/api/session/active")
+    return state.activeFails ? json({}, 503) : json({ data: state.active })
+  if (pathname === "/api/session" && method === "GET") return json({ data: [...state.sessions.values()] })
+  const match = /^\/api\/session\/([^/]+)(\/interrupt)?$/.exec(pathname)
+  const id = match ? decodeURIComponent(match[1] as string) : undefined
+  if (!id || !state.sessions.has(id)) return json({}, 404)
+  if (method === "GET") return json({ data: state.sessions.get(id) })
+  if (method === "POST" && match?.[2]) return new Response(null, { status: 204 })
+  if (method === "DELETE") {
+    state.sessions.delete(id)
+    return new Response(null, { status: 204 })
+  }
+  return json({}, 405)
+}
+
+const tools = new Map<string, Tool>()
+let resetBuckets = () => {}
+let workdir = ""
+
+beforeAll(async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "messaging-test-"))
+  mkdirSync(path.join(home, "opencode"))
+  writeFileSync(
+    path.join(home, "opencode", "service.json"),
+    JSON.stringify({ url: "http://svc", password: "pw" }),
+  )
+  workdir = mkdtempSync(path.join(tmpdir(), "messaging-work-"))
+  vi.stubEnv("XDG_STATE_HOME", home)
+  vi.stubGlobal("fetch", vi.fn(fakeService))
+  vi.resetModules()
+  const plugin = (await import("../src/index.ts")).default
+  // The plugin's own instance of the rate module, not one from before resetModules.
+  resetBuckets = (await import("../src/lib/rate.ts")).resetBuckets
+  await plugin.setup({
+    options: { start: true },
+    tool: {
+      // Keyed as the model sees them: OpenCode prefixes the namespace.
+      transform: (
+        fn: (draft: { add: (t: Tool & { name: string; options?: { namespace?: string } }) => void }) => void,
+      ) => fn({ add: (t) => tools.set(`${t.options?.namespace}_${t.name}`, t) }),
+    },
+    session: {
+      create: async (input: Record<string, unknown>) => {
+        state.created.push(input)
+        const id = `ses_new${state.created.length}`
+        state.sessions.set(id, {
+          id,
+          location: input.location as SessionLike["location"],
+          metadata: input.metadata as SessionLike["metadata"],
+        })
+        return { id }
+      },
+      synthetic: async (input: Record<string, unknown>) => {
+        if (state.syntheticFails) throw new Error("inbox unavailable")
+        state.synthetic.push(input)
+      },
+    },
+  } as never)
+})
+
+afterAll(() => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
+
+const me = { sessionID: "ses_me", agent: "build" }
+const put = (session: SessionLike) => state.sessions.set(session.id, session)
+
+beforeEach(() => {
+  resetBuckets()
+  state.sessions.clear()
+  state.active = {}
+  state.activeFails = false
+  state.requests = []
+  state.synthetic = []
+  state.created = []
+  state.syntheticFails = false
+  put({ id: "ses_me", location: { directory: "/w/one" } })
+  put({ id: "ses_near", location: { directory: "/w/one" } })
+  put({ id: "ses_far", location: { directory: "/w/two" } })
+  put({ id: "ses_mine", location: { directory: "/w/two" }, metadata: startedMetadata("ses_me") })
+})
+
+const run = (name: string, input: Record<string, unknown>, context = me) =>
+  tools.get(name)!.execute(input, context)
+const deletes = () => state.requests.filter((r) => r.startsWith("DELETE") || r.endsWith("/interrupt"))
+
+describe("sessions_delete", () => {
+  it("deletes an idle session this one started", async () => {
+    await expect(run("sessions_delete", { session: "ses_mine" })).resolves.toMatchObject({
+      content: expect.stringMatching(/^Deleted ses_mine/),
+    })
+    expect(state.sessions.has("ses_mine")).toBe(false)
+  })
+
+  it("refuses a fork of a session this one started, though the fork carries the stamp", async () => {
+    put({ id: "ses_fork", metadata: startedMetadata("ses_me"), fork: { sessionID: "ses_mine" } })
+    await expect(run("sessions_delete", { session: "ses_fork" })).rejects.toThrow(
+      /not started by this session/,
+    )
+    expect(deletes()).toEqual([])
+  })
+
+  it("refuses when running status cannot be read, rather than deleting blind", async () => {
+    state.activeFails = true
+    await expect(run("sessions_delete", { session: "ses_mine" })).rejects.toThrow(/cannot tell whether/)
+    expect(deletes()).toEqual([])
+  })
+
+  it("treats a running subagent as a running session", async () => {
+    put({ id: "ses_sub", parentID: "ses_mine" })
+    state.active = { ses_sub: { type: "running" } }
+    await expect(run("sessions_delete", { session: "ses_mine" })).rejects.toThrow(/one of its subagents is/)
+    expect(deletes()).toEqual([])
+  })
+
+  it("interrupts, then deletes, with force", async () => {
+    state.active = { ses_mine: { type: "running" } }
+    await run("sessions_delete", { session: "ses_mine", force: true })
+    expect(deletes()).toEqual(["POST /api/session/ses_mine/interrupt", "DELETE /api/session/ses_mine"])
+  })
+})
+
+describe("sessions_start", () => {
+  it("runs the new session on the caller's agent and stamps it", async () => {
+    await run("sessions_start", { directory: workdir, message: "go" })
+    expect(state.created[0]).toMatchObject({ agent: "build", metadata: startedMetadata("ses_me") })
+    expect(state.synthetic).toHaveLength(1)
+  })
+
+  it("refuses another agent by default, before creating anything", async () => {
+    await expect(
+      run(
+        "sessions_start",
+        { directory: workdir, message: "go", agent: "build" },
+        { sessionID: "ses_me", agent: "plan" },
+      ),
+    ).rejects.toThrow(/own agent \(plan\), not build/)
+    expect(state.created).toEqual([])
+  })
+
+  it("refuses from a started session and from a subagent", async () => {
+    await expect(
+      run("sessions_start", { directory: workdir, message: "go" }, { sessionID: "ses_mine", agent: "build" }),
+    ).rejects.toThrow(/itself started/)
+    put({ id: "ses_sub", parentID: "ses_me", location: { directory: "/w/one" } })
+    await expect(
+      run(
+        "sessions_start",
+        { directory: workdir, message: "go" },
+        { sessionID: "ses_sub", agent: "general" },
+      ),
+    ).rejects.toThrow(/not available to subagent sessions/)
+    expect(state.created).toEqual([])
+  })
+
+  it("rate limits starts", async () => {
+    for (let i = 0; i < 5; i++) await run("sessions_start", { directory: workdir, message: "go" })
+    await expect(run("sessions_start", { directory: workdir, message: "go" })).rejects.toThrow(/rate limited/)
+    expect(state.created).toHaveLength(5)
+  })
+
+  it("names the session it created when the opening message fails", async () => {
+    state.syntheticFails = true
+    await expect(run("sessions_start", { directory: workdir, message: "go" })).rejects.toThrow(
+      /started ses_new1 .* Do not start another/,
+    )
+  })
+
+  it("refuses when the caller cannot be identified", async () => {
+    await expect(
+      run(
+        "sessions_start",
+        { directory: workdir, message: "go" },
+        { sessionID: "ses_ghost", agent: "build" },
+      ),
+    ).rejects.toThrow(/cannot look up this session/)
+    expect(state.created).toEqual([])
+  })
+})
+
+describe("sessions_send and sessions_read", () => {
+  it("refuses an unidentifiable caller instead of skipping the directory check", async () => {
+    await expect(
+      run("sessions_send", { to: "ses_far", message: "hi" }, { sessionID: "ses_ghost", agent: "build" }),
+    ).rejects.toThrow(/cannot look up this session/)
+    expect(state.synthetic).toEqual([])
+  })
+
+  it("reports an unknown target as not found", async () => {
+    await expect(run("sessions_send", { to: "ses_nope", message: "hi" })).rejects.toThrow(
+      /no session with id ses_nope/,
+    )
+  })
+
+  it("reads within the directory but not another project", async () => {
+    await expect(run("sessions_read", { session: "ses_far" })).rejects.toThrow(
+      /only reads sessions in the same directory/,
+    )
+  })
+})
+
+describe("sessions_broadcast", () => {
+  it("delivers once to a recipient named twice", async () => {
+    await run("sessions_broadcast", { to: ["ses_near", "ses_near"], message: "hi" })
+    expect(state.synthetic.map((s) => s.sessionID)).toEqual(["ses_near"])
+  })
+
+  it("reports each recipient's outcome in the lines the TUI threads from", async () => {
+    const { content } = await run("sessions_broadcast", {
+      to: ["ses_near", "ses_far", "ses_nope"],
+      message: "hi",
+    })
+    expect(content).toMatch(/^ses_near \[.*\] — sent$/m)
+    expect(content).toMatch(/^ses_far — failed: /m)
+    expect(content).toMatch(/^ses_nope — no such session$/m)
+  })
+})
+
+describe("sessions_list", () => {
+  it("shows sessions this one started in other directories, without all=true", async () => {
+    const { content } = await run("sessions_list", {})
+    expect(content).toMatch(/^ses_mine .*started by you/m)
+    expect(content).not.toMatch(/ses_far/)
+  })
+})

@@ -10,10 +10,10 @@
  *
  * Everything is derived live from the current session's own messages —
  * inbound ones are synthetic messages tagged with this plugin's
- * metadata.source, outbound ones are sessions_send (and addressed
- * sessions_broadcast) tool calls. Nothing extra is stored.
+ * metadata.source, outbound ones are completed sessions_send and
+ * sessions_broadcast tool calls. Nothing extra is stored.
  */
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createResource, createSignal, For, Index, onCleanup, Show } from "solid-js"
 import type { Plugin } from "@opencode-ai/plugin/tui"
 import { basename, where } from "./lib/format.ts"
 import { fetchHistory, merge, type ListPage } from "./lib/history.ts"
@@ -25,7 +25,6 @@ type Context = Plugin.Context
 const clock = (time: number) =>
   time ? new Date(time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : ""
 
-/** The shared thread derivation, fed from the TUI's live message cache. */
 /** The session's full history, paged from the service; empty if the service is unreachable. */
 const history = (context: Context, sessionID: string) =>
   fetchHistory(context.client.message.list as unknown as ListPage, sessionID).catch(() => [])
@@ -41,11 +40,25 @@ function useConversations(context: Context, sessionID: () => string) {
   )
 }
 
-/** Sessions the TUI cache does not hold, fetched once by id. */
-const lookup = (context: Context, sessionID: string): Promise<SessionLike | undefined> =>
-  (context.client.session.get({ sessionID }) as Promise<SessionLike | { data?: SessionLike }>)
+const lookups = new Map<string, Promise<SessionLike | undefined>>()
+
+/**
+ * Sessions the TUI cache does not hold, fetched once by id and remembered, so
+ * re-rendering a row never costs another request. A failed lookup is
+ * forgotten, so it is retried next time rather than cached as unknown.
+ */
+function lookup(context: Context, sessionID: string): Promise<SessionLike | undefined> {
+  const cached = lookups.get(sessionID)
+  if (cached) return cached
+  const pending = (context.client.session.get({ sessionID }) as Promise<SessionLike | { data?: SessionLike }>)
     .then((body) => ("data" in body && body.data ? body.data : (body as SessionLike)))
-    .catch(() => undefined)
+    .catch(() => {
+      lookups.delete(sessionID)
+      return undefined
+    })
+  lookups.set(sessionID, pending)
+  return pending
+}
 
 /** Human label for a peer session, falling back to the raw id when unknown. */
 function label(context: Context, peerID: string, fetched?: SessionLike) {
@@ -160,7 +173,9 @@ function ThreadView(props: { context: Context; sessionID: string; peerID: string
           horizontalScrollbarOptions={{ visible: false }}
         >
           <box flexDirection="column" gap={1} paddingRight={1}>
-            <For each={entries()}>
+            {/* Index, not For: entries are re-derived on every update, so keying by
+                identity would rebuild every row (and lose the reader's place) each time. */}
+            <Index each={entries()}>
               {(entry) => (
                 <box
                   flexDirection="column"
@@ -168,22 +183,22 @@ function ThreadView(props: { context: Context; sessionID: string; peerID: string
                   paddingLeft={1}
                   border={["left"]}
                   borderColor={
-                    entry.direction === "out"
+                    entry().direction === "out"
                       ? theme.text.feedback.success.default
                       : theme.text.feedback.warning.default
                   }
                 >
                   <text fg={theme.text.subdued}>
-                    {entry.direction === "out" ? "sent" : "received"} · {clock(entry.time)}
+                    {entry().direction === "out" ? "sent" : "received"} · {clock(entry().time)}
                   </text>
                   {/* Plain wrapped text: OpenTUI's <markdown> requires a SyntaxStyle the
                       plugin API does not expose, and renders nothing without one. */}
                   <text fg={theme.text.default} wrapMode="word" width="100%">
-                    {entry.text}
+                    {entry().text}
                   </text>
                 </box>
               )}
-            </For>
+            </Index>
           </box>
         </scrollbox>
       </Show>
@@ -200,6 +215,12 @@ async function openMessages(context: Context) {
   }
 
   const sessionID = route.sessionID
+  // Loading takes a moment; if the user has moved to another session since,
+  // this session's picker would open over it.
+  const stillHere = () => {
+    const now = context.ui.router.current()
+    return now.type === "session" && now.sessionID === sessionID
+  }
   const talked = threads(
     merge(await history(context, sessionID), context.data.session.message.list(sessionID) ?? []),
   )
@@ -235,6 +256,7 @@ async function openMessages(context: Context) {
     })),
   ]
 
+  if (!stillHere()) return
   if (options.length === 0) {
     context.ui.toast.show({ message: "No other sessions to talk to.", variant: "info" })
     return
@@ -245,7 +267,7 @@ async function openMessages(context: Context) {
     placeholder: "Select a session",
     options,
   })
-  if (!choice) return
+  if (!choice || !stillHere()) return
 
   context.ui.dialog.show(() => <ThreadView context={context} sessionID={sessionID} peerID={choice} />)
 }
@@ -276,6 +298,10 @@ function Sidebar(props: { context: Context; sessionID: string }) {
   const [settings] = props.context.storage.store("settings", { initial: { sidebar: true } })
   const conversations = useConversations(props.context, () => props.sessionID)
   const list = createMemo(() => (settings.sidebar ? conversations() : []))
+  // Rows are keyed by peer id, a stable string, so a new message updates a
+  // row's count instead of rebuilding every row and re-fetching its name.
+  const peers = createMemo(() => list().map((thread) => thread.peerID))
+  const counts = createMemo(() => new Map(list().map((thread) => [thread.peerID, thread.entries.length])))
 
   return (
     <Show when={list().length > 0}>
@@ -284,31 +310,31 @@ function Sidebar(props: { context: Context; sessionID: string }) {
           <b>Messages</b>
           <span style={{ fg: theme.text.subdued }}> ({list().length})</span>
         </text>
-        <For each={list()}>
-          {(thread) => (
+        <For each={peers()}>
+          {(peerID) => (
             <box
               flexDirection="row"
               gap={1}
               minWidth={0}
               onMouseUp={() => {
                 props.context.ui.dialog.show(() => (
-                  <ThreadView context={props.context} sessionID={props.sessionID} peerID={thread.peerID} />
+                  <ThreadView context={props.context} sessionID={props.sessionID} peerID={peerID} />
                 ))
               }}
             >
               <text
                 flexShrink={0}
                 fg={
-                  props.context.data.session.status(thread.peerID) === "running"
+                  props.context.data.session.status(peerID) === "running"
                     ? theme.text.feedback.success.default
                     : theme.text.subdued
                 }
               >
                 •
               </text>
-              <SidebarName context={props.context} peerID={thread.peerID} />
+              <SidebarName context={props.context} peerID={peerID} />
               <text flexShrink={0} fg={theme.text.subdued}>
-                {thread.entries.length}
+                {counts().get(peerID) ?? 0}
               </text>
             </box>
           )}

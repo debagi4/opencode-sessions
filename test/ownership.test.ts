@@ -20,4 +20,13 @@ describe("ownership", () => {
     expect(startedBy({ id: "s", metadata: { "opencode-messaging": { startedBy: 7 } } })).toBeUndefined()
     expect(startedBy({ id: "s", metadata: { other: { startedBy: "ses_me" } } })).toBeUndefined()
   })
+
+  // The bug this exists for: OpenCode copies metadata into forks and subagent
+  // children, so a person's fork of a started session carried the stamp and
+  // could be deleted by the starter.
+  it("does not count a fork or a subagent child as started, even with the stamp copied in", () => {
+    const stamped = { metadata: startedMetadata("ses_me") }
+    expect(startedBy({ id: "ses_fork", ...stamped, fork: { sessionID: "ses_new" } })).toBeUndefined()
+    expect(startedBy({ id: "ses_child", ...stamped, parentID: "ses_new" })).toBeUndefined()
+  })
 })

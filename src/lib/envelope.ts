@@ -43,6 +43,17 @@ export function replyHint(mode: ExpectsReply, from: string) {
   )
 }
 
+/**
+ * A message body with this plugin's envelope tags defused, so a body cannot
+ * close its own envelope and open a forged one claiming another sender — the
+ * recipient's model sees only this text, and the reply hint inside a forged
+ * envelope would route its answer to whoever the forger named.
+ */
+export const defuse = (body: string) => body.replace(/<(\/?)(session-message|peer)\b/gi, "‹$1$2")
+
+/** An attribute value that cannot break out of its quotes. */
+const attribute = (value: string) => value.replace(/["<>\n\r]/g, "_")
+
 /** Wraps a message so the recipient knows who sent it and whether to answer. */
 export const envelope = (
   context: SenderContext,
@@ -51,8 +62,9 @@ export const envelope = (
   mode: ExpectsReply = "if_useful",
 ) =>
   [
-    `<session-message from="${context.sessionID}" agent="${context.agent}" directory="${from}" expects-reply="${mode}">`,
-    message.trim(),
+    `<session-message from="${attribute(context.sessionID)}" agent="${attribute(context.agent)}" ` +
+      `directory="${attribute(from)}" expects-reply="${mode}">`,
+    defuse(message.trim()),
     "",
     replyHint(mode, context.sessionID),
     "</session-message>",

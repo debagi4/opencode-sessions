@@ -6,15 +6,16 @@
  * agents thrashing hit them within seconds. Depth is deliberately unlimited —
  * the answer often arrives several turns in.
  *
- * sessions_start is deliberately unlimited: it creates new work rather than
- * trading messages, so it cannot be the thing that loops.
+ * sessions_start has its own budget. A started session is a whole new agent
+ * spending tokens, and a chain of sessions each starting the next is exactly
+ * the runaway these exist for (policy also refuses nested starts by default).
  *
  * Counters live in memory, so they reset when the plugin reloads or the
  * service restarts. That is fine for runaway protection.
  */
 import type { OptionsSource } from "./types.ts"
 
-export type RateKind = "send" | "broadcast"
+export type RateKind = "send" | "broadcast" | "start"
 
 export interface Rate {
   readonly limit: number
@@ -24,6 +25,7 @@ export interface Rate {
 export const RATES: Record<RateKind, Rate> = {
   send: { limit: 20, minutes: 5 },
   broadcast: { limit: 3, minutes: 2 },
+  start: { limit: 5, minutes: 10 },
 }
 
 const buckets = new Map<string, number[]>()
@@ -43,10 +45,10 @@ export function rateLimit(ctx: OptionsSource, kind: RateKind, sessionID: string,
   const rates = (ctx.options?.rates ?? {}) as Record<string, Partial<Rate> | undefined>
   const configured = rates[kind] ?? {}
   const limit = Number.isFinite(configured.limit)
-    ? Math.max(1, configured.limit as number)
+    ? Math.max(1, Math.floor(configured.limit as number))
     : RATES[kind].limit
   const minutes = Number.isFinite(configured.minutes)
-    ? Math.max(1, configured.minutes as number)
+    ? Math.max(1, Math.floor(configured.minutes as number))
     : RATES[kind].minutes
   const window = minutes * 60_000
 
@@ -58,8 +60,10 @@ export function rateLimit(ctx: OptionsSource, kind: RateKind, sessionID: string,
     throw new Error(
       `sessions_${kind} is rate limited to ${limit} per ${minutes} minute${minutes === 1 ? "" : "s"} per session ` +
         `and this session has used them. Wait ${wait}s, or raise the opencode-messaging "rates" option. ` +
-        "This guards against two agents messaging each other in a loop; it does not limit how long a " +
-        "genuine exchange may run.",
+        (kind === "start"
+          ? "This guards against sessions starting sessions in a runaway chain."
+          : "This guards against two agents messaging each other in a loop; it does not limit how long " +
+            "a genuine exchange may run."),
     )
   }
 

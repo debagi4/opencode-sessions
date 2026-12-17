@@ -7,6 +7,11 @@
  * itself but can never destroy a conversation a person (or another agent)
  * owns. Deletion is irreversible and takes child sessions with it, which is
  * why this is the only scope it gets.
+ *
+ * OpenCode copies metadata into a fork and into a session's subagent children,
+ * so the stamp alone does not identify the session it was written to: a person
+ * who forks a started session would otherwise hand the starter a "started by
+ * you" fork it could delete. Only a top-level, unforked session counts.
  */
 import { METADATA_KEY } from "./names.ts"
 import type { SessionLike } from "./types.ts"
@@ -16,6 +21,7 @@ export const startedMetadata = (starter: string) => ({ [METADATA_KEY]: { started
 
 /** The session that started this one through sessions_start, if any. */
 export function startedBy(session: SessionLike | undefined): string | undefined {
+  if (!session || session.fork || session.parentID) return undefined
   const own = session?.metadata?.[METADATA_KEY]
   if (!own || typeof own !== "object") return undefined
   const starter = (own as { startedBy?: unknown }).startedBy

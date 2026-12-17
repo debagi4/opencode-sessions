@@ -122,6 +122,20 @@ await check(`the service has opencode-messaging active at ${location}`, async ()
 
 console.log("\nserver plugin")
 
+// Read-only, enforced. The plugin reaches the service through the global
+// fetch; refusing every non-GET here means no check below can interrupt or
+// delete a real session, even if the guard it exercises regresses.
+const realFetch = globalThis.fetch
+const mutations: string[] = []
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+  if (method !== "GET") {
+    mutations.push(`${method} ${String(input instanceof Request ? input.url : input)}`)
+    throw new Error(`smoke is read-only: refused ${method}`)
+  }
+  return realFetch(input, init)
+}) as typeof fetch
+
 interface Registered {
   name: string
   description: string
@@ -192,17 +206,21 @@ await check("each tool declares the right permission action", () => {
     )
 })
 
-// The one live execution: sessions_list from the perspective of a real session, so
-// the HTTP reads, the directory filter and the formatting all run for real.
-await check("sessions_list executes against the live service", async () => {
-  const self = allSessions[0]
-  const caller = { sessionID: self?.id ?? "ses_none", agent: "build" }
-  const result = await tools.get("sessions_list")!.execute({ all: true }, caller)
-  assert(typeof result.content === "string" && result.content.length > 0, "empty result")
-  assert(!("output" in result), "tools must return content only — output without a schema is rejected")
-  assert(!result.content.includes("/?]"), "a session rendered with an unknown agent placeholder")
-  return `${result.content.split("\n").length} lines`
-})
+// sessions_list from the perspective of a real session, so the caller lookup,
+// the paged session list, the directory filter and the formatting all run for
+// real — once scoped to the caller's directory, once across all of them.
+const ROW = /^ses_\S+ {2}\[[^\]]+ · [^\]]+ · [^\]]+\] \(/
+for (const all of [false, true])
+  await check(`sessions_list${all ? " all=true" : ""} executes against the live service`, async () => {
+    const self = allSessions[0]
+    if (!self) return "skipped — no sessions"
+    const result = await tools.get("sessions_list")!.execute({ all }, { sessionID: self.id, agent: "build" })
+    assert(typeof result.content === "string" && result.content.length > 0, "empty result")
+    assert(!("output" in result), "tools must return content only — output without a schema is rejected")
+    const rows = result.content.split("\n").filter((line: string) => line.startsWith("ses_"))
+    for (const row of rows) assert(ROW.test(row), `unexpected row format: ${row}`)
+    return `${rows.length} sessions`
+  })
 
 const refuses = (name: string, input: Record<string, unknown>) =>
   check(`${name} refuses to target the calling session`, async () => {
@@ -235,7 +253,8 @@ await refuses("sessions_send", { to: "ses_self", message: "hi" })
 await refuses("sessions_delete", { session: "ses_self" })
 
 // Ownership is checked against the live session's metadata, so this exercises
-// the real GET: a session this caller did not start must be refused.
+// the real GET: a session this caller did not start must be refused. The fetch
+// guard above makes the DELETE impossible even if the check ever regresses.
 await check("sessions_delete refuses a session the caller did not start", async () => {
   const victim = allSessions[0]
   if (!victim) return "skipped — no sessions"
@@ -250,6 +269,10 @@ await check("sessions_delete refuses a session the caller did not start", async 
     )
   return `kept ${victim.id}`
 })
+
+await check("no check attempted to change the service", () =>
+  assert(mutations.length === 0, `attempted: ${mutations.join(", ")}`),
+)
 
 // The TUI half is JSX, which node's type stripping cannot load; its
 // registration is asserted in test/tui.test.ts under vitest instead.
