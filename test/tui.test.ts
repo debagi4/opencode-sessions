@@ -52,6 +52,6 @@ describe("tui plugin", () => {
   })
 
   it("is registered under the package's own id", () => {
-    expect(plugin.id).toBe("opencode-messaging.tui")
+    expect(plugin.id).toBe("opencode-sessions.tui")
   })
 })

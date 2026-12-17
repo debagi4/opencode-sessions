@@ -7,7 +7,7 @@ describe("ownership", () => {
   })
 
   it("keeps the stamp under the plugin's own metadata key", () => {
-    expect(startedMetadata("ses_me")).toEqual({ "opencode-messaging": { startedBy: "ses_me" } })
+    expect(startedMetadata("ses_me")).toEqual({ "opencode-sessions": { startedBy: "ses_me" } })
   })
 
   // sessions_delete deletes only sessions whose stamp names the caller, so
@@ -16,9 +16,15 @@ describe("ownership", () => {
     expect(startedBy(undefined)).toBeUndefined()
     expect(startedBy({ id: "s" })).toBeUndefined()
     expect(startedBy({ id: "s", metadata: {} })).toBeUndefined()
-    expect(startedBy({ id: "s", metadata: { "opencode-messaging": "ses_me" } })).toBeUndefined()
-    expect(startedBy({ id: "s", metadata: { "opencode-messaging": { startedBy: 7 } } })).toBeUndefined()
+    expect(startedBy({ id: "s", metadata: { "opencode-sessions": "ses_me" } })).toBeUndefined()
+    expect(startedBy({ id: "s", metadata: { "opencode-sessions": { startedBy: 7 } } })).toBeUndefined()
     expect(startedBy({ id: "s", metadata: { other: { startedBy: "ses_me" } } })).toBeUndefined()
+  })
+
+  // Metadata is durable: sessions started before the package was renamed carry
+  // the old key and must still belong to their starter.
+  it("reads the stamp written under the pre-rename key", () => {
+    expect(startedBy({ id: "s", metadata: { "opencode-messaging": { startedBy: "ses_me" } } })).toBe("ses_me")
   })
 
   // The bug this exists for: OpenCode copies metadata into forks and subagent

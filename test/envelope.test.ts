@@ -123,6 +123,7 @@ describe("isMessageSource", () => {
   it("recognises the current source and the pre-rename one", () => {
     expect(isMessageSource(SOURCE)).toBe(true)
     expect(isMessageSource("peer")).toBe(true)
+    expect(isMessageSource("opencode-messaging")).toBe(true)
     expect(isMessageSource("subagent")).toBe(false)
     expect(isMessageSource(undefined)).toBe(false)
   })

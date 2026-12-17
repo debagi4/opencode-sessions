@@ -1,14 +1,21 @@
-# opencode-messaging
+# opencode-sessions
 
-Cross-session messaging for **OpenCode 2**. Sessions running in the same background
-service can list each other, read each other's transcripts, and send each other
-messages — and, if you enable it, start new sessions and clean them up again. A
-`/messages` view in the TUI reads the threads that result.
+Cross-session tools for **OpenCode 2**: let a session see, read, message, start and
+clean up other sessions. Sessions running in the same background service can list each
+other, read each other's transcripts, and send each other messages — and, if you enable
+it, start new sessions and clean them up again. A `/messages` view in the TUI reads the
+threads that result.
+
+The package, the plugin and the tools share one name: install `opencode-sessions`, get
+`sessions_*` tools, write permission rules for `sessions_*` actions.
 
 OpenCode 2 runs every session inside one background service and already has a durable
 per-session inbox, built so a finished subagent can wake its parent. Messaging another
 session is the same operation with a different caller, so this is a plugin — no fork,
 no patch.
+
+> Formerly `@jmfirth/opencode-messaging`. Sessions started and messages sent under the
+> old name still thread and still belong to their starter.
 
 > Requires OpenCode 2 (tested on 2.5.1). It does **not** work on OpenCode 1, whose
 > plugin API has no tool hook and no session access.
@@ -20,14 +27,14 @@ Add the package to the `plugins` list in `~/.config/opencode/opencode.jsonc`:
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": [{ "package": "@jmfirth/opencode-messaging", "options": {} }],
+  "plugins": [{ "package": "@jmfirth/opencode-sessions", "options": {} }],
 }
 ```
 
 Both halves install together — the package exports `./server` and `./tui`, and OpenCode
 loads each where it belongs. Plugins hot-reload; nothing to restart.
 
-`opencode plugin add @jmfirth/opencode-messaging` also works, but adds a plain string
+`opencode plugin add @jmfirth/opencode-sessions` also works, but adds a plain string
 entry. Use the object form above whenever you want to set [options](#configuration):
 options reach the plugin **only** through its own entry in `plugins`.
 
@@ -126,7 +133,7 @@ All optional, in the `options` of the plugin's entry:
 {
   "plugins": [
     {
-      "package": "@jmfirth/opencode-messaging",
+      "package": "@jmfirth/opencode-sessions",
       "options": {
         "accept": "same-directory",
         "start": true,

@@ -44,5 +44,14 @@ export const SEND_TOOL_IDS = ["peer_send", "session_message_send", toolID(TOOL.s
 /** Broadcast tool ids, past and present; only explicit `to` lists are threadable. */
 export const BROADCAST_TOOL_IDS = ["peer_broadcast", "session_message_broadcast", toolID(TOOL.broadcast)]
 
+/** This plugin's id, as OpenCode and its config know it. */
+export const PLUGIN = "opencode-sessions"
+
 /** The key this plugin owns inside OpenCode's opaque session metadata. */
-export const METADATA_KEY = "opencode-messaging"
+export const METADATA_KEY = PLUGIN
+
+/**
+ * Keys earlier versions wrote. Metadata is durable, so a session started
+ * before the rename must still read as started by its starter.
+ */
+export const LEGACY_METADATA_KEYS = ["opencode-messaging"]

@@ -1,5 +1,5 @@
 /**
- * opencode-messaging (TUI) — see and read cross-session conversations.
+ * opencode-sessions (TUI) — see and read cross-session conversations.
  *
  * Pairs with the server plugin at ./index.ts, which provides the sessions_*
  * tools (sessions_list, sessions_read, sessions_send, ...). This half adds:
@@ -388,7 +388,7 @@ function Commands(props: { context: Context }) {
 }
 
 export default {
-  id: "opencode-messaging.tui",
+  id: "opencode-sessions.tui",
   setup(context: Context) {
     context.ui.slot({ append: "app", render: () => <Commands context={context} /> })
     context.ui.slot({

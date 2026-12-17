@@ -20,7 +20,7 @@ export interface SessionLike {
   readonly title?: string
   readonly location?: { readonly directory?: string }
   readonly time?: { readonly updated?: number; readonly created?: number }
-  /** Opaque to OpenCode. This plugin owns the "opencode-messaging" key. */
+  /** Opaque to OpenCode. This plugin owns the "opencode-sessions" key. */
   readonly metadata?: Readonly<Record<string, unknown>>
 }
 
@@ -30,7 +30,7 @@ export interface SenderContext {
   readonly agent: string
 }
 
-/** Plugin options, as configured for opencode-messaging. */
+/** Plugin options, as configured for opencode-sessions. */
 export interface OptionsSource {
   readonly options?: Record<string, unknown>
 }

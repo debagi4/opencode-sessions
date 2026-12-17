@@ -109,9 +109,9 @@ await check("package.json exports ./server and ./tui", () => {
   assert(exports["./tui"], "no ./tui export — the /messages view will not load")
 })
 
-await check(`the service has opencode-messaging active at ${location}`, async () => {
+await check(`the service has opencode-sessions active at ${location}`, async () => {
   const body = await get(`/api/plugin?location%5Bdirectory%5D=${encodeURIComponent(location)}`)
-  const entry = (body.data ?? []).find((p: { id: string }) => p.id === "opencode-messaging")
+  const entry = (body.data ?? []).find((p: { id: string }) => p.id === "opencode-sessions")
   assert(entry, "not loaded — add it to the `plugins` list in your OpenCode config (see README)")
   assert(entry.state?.status === "active", `status is ${JSON.stringify(entry.state)}`)
   assert(entry.features?.server && entry.features?.tui, `features are ${JSON.stringify(entry.features)}`)

@@ -27,10 +27,14 @@ export const expectsReply = (value: unknown): ExpectsReply =>
   EXPECTS_REPLY.includes(value as ExpectsReply) ? (value as ExpectsReply) : "if_useful"
 
 /** metadata.source on every synthetic message this plugin delivers. */
-export const SOURCE = "opencode-messaging"
+export const SOURCE = "opencode-sessions"
+
+/** Sources earlier versions wrote; history is durable, so they still thread. */
+const LEGACY_SOURCES = ["opencode-messaging", "peer"]
 
 /** Sources that mark a synthetic message as ours, including pre-rename history. */
-export const isMessageSource = (source: unknown) => source === SOURCE || source === "peer"
+export const isMessageSource = (source: unknown): source is string =>
+  source === SOURCE || LEGACY_SOURCES.includes(source as string)
 
 /** The closing line that tells the recipient whether, and how, to answer. */
 export function replyHint(mode: ExpectsReply, from: string) {

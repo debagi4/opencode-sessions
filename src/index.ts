@@ -1,5 +1,5 @@
 /**
- * opencode-messaging — cross-session communication for OpenCode 2.
+ * opencode-sessions — cross-session tools for OpenCode 2.
  *
  * Adds tools, in the `sessions` tool namespace, so an agent can see, read, and
  * message other sessions in the same background service — and, when enabled,
@@ -55,7 +55,7 @@ import { render } from "./lib/transcript.ts"
 import type { SenderContext, SessionLike } from "./lib/types.ts"
 
 /**
- * The slice of the plugin context opencode-messaging actually uses.
+ * The slice of the plugin context opencode-sessions actually uses.
  *
  * The host's own `Plugin.Context` is far wider and its tool-draft generics are
  * effect-schema derived; declaring the members this plugin touches keeps our
@@ -227,7 +227,7 @@ function delivered(interrupt: boolean, mode: ExpectsReply) {
 }
 
 export default {
-  id: "opencode-messaging",
+  id: "opencode-sessions",
   setup: async (ctx: PluginContext) => {
     const add =
       (
@@ -559,7 +559,7 @@ export default {
           if (startedBy(self) && !rules.nested)
             throw new Error(
               `this session was itself started with ${START}, so it cannot start more — that is how a ` +
-                'chain of sessions runs away. Set the opencode-messaging "nested" option to allow it.',
+                'chain of sessions runs away. Set the opencode-sessions "nested" option to allow it.',
             )
           // Every agent's rules begin with allow-all, so a started session on a
           // more capable agent would do what the caller's own agent may not.
@@ -567,7 +567,7 @@ export default {
           if (rules.agents === "same" && agent !== context.agent)
             throw new Error(
               `${START} runs new sessions on this session's own agent (${context.agent}), not ${agent}. ` +
-                'Set the opencode-messaging "agents" option to "any" to allow other agents.',
+                'Set the opencode-sessions "agents" option to "any" to allow other agents.',
             )
           rateLimit(ctx, "start", context.sessionID)
 

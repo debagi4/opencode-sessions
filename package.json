@@ -1,11 +1,15 @@
 {
-  "name": "@jmfirth/opencode-messaging",
+  "name": "@jmfirth/opencode-sessions",
   "version": "0.1.0",
-  "description": "Cross-session messaging for OpenCode 2 — let independent sessions see, read, and message each other.",
+  "description": "Cross-session tools for OpenCode 2 \u2014 let a session see, read, message, start and clean up other sessions.",
   "keywords": [
     "opencode",
     "opencode-plugin",
     "opencode2",
+    "sessions",
+    "session-management",
+    "multi-session",
+    "cross-session",
     "messaging",
     "agents",
     "multi-agent"

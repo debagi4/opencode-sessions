@@ -68,7 +68,7 @@ function assertInScope(rules: Policy, self: SessionLike, target: SessionLike, ve
   if (target.location?.directory !== here)
     throw new Error(
       `${target.id} works in ${target.location?.directory ?? "another directory"}, outside this session's ` +
-        `${here}. opencode-messaging only ${verb}s sessions in the same directory by default; ` +
+        `${here}. opencode-sessions only ${verb}s sessions in the same directory by default; ` +
         'set its "accept" option to "any" to allow cross-directory access.',
     )
 }
@@ -78,7 +78,7 @@ export function assertDeliverable(ctx: OptionsSource, self: SessionLike, target:
   const rules = policy(ctx)
   if (rules.accept === "none")
     throw new Error(
-      'cross-session messaging is disabled — set the opencode-messaging "accept" option to enable it',
+      'cross-session messaging is disabled — set the opencode-sessions "accept" option to enable it',
     )
   assertInScope(rules, self, target, "message")
 }

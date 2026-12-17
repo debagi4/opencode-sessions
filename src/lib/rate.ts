@@ -59,7 +59,7 @@ export function rateLimit(ctx: OptionsSource, kind: RateKind, sessionID: string,
     const wait = Math.ceil((window - (now - (hits[0] ?? now))) / 1000)
     throw new Error(
       `sessions_${kind} is rate limited to ${limit} per ${minutes} minute${minutes === 1 ? "" : "s"} per session ` +
-        `and this session has used them. Wait ${wait}s, or raise the opencode-messaging "rates" option. ` +
+        `and this session has used them. Wait ${wait}s, or raise the opencode-sessions "rates" option. ` +
         (kind === "start"
           ? "This guards against sessions starting sessions in a runaway chain."
           : "This guards against two agents messaging each other in a loop; it does not limit how long " +

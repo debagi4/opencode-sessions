@@ -13,7 +13,7 @@
  * who forks a started session would otherwise hand the starter a "started by
  * you" fork it could delete. Only a top-level, unforked session counts.
  */
-import { METADATA_KEY } from "./names.ts"
+import { LEGACY_METADATA_KEYS, METADATA_KEY } from "./names.ts"
 import type { SessionLike } from "./types.ts"
 
 /** The metadata `sessions_start` attaches to a session it creates. */
@@ -22,7 +22,9 @@ export const startedMetadata = (starter: string) => ({ [METADATA_KEY]: { started
 /** The session that started this one through sessions_start, if any. */
 export function startedBy(session: SessionLike | undefined): string | undefined {
   if (!session || session.fork || session.parentID) return undefined
-  const own = session?.metadata?.[METADATA_KEY]
+  const own = [METADATA_KEY, ...LEGACY_METADATA_KEYS]
+    .map((key) => session.metadata?.[key])
+    .find((value) => value !== undefined)
   if (!own || typeof own !== "object") return undefined
   const starter = (own as { startedBy?: unknown }).startedBy
   return typeof starter === "string" ? starter : undefined
