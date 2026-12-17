@@ -43,6 +43,7 @@ import { envelope, provenance, reply, type Reply } from "./lib/envelope.ts"
 import { ago, basename, where } from "./lib/format.ts"
 import { NAMESPACE, PERMISSION, TOOL, toolID, type ToolName } from "./lib/names.ts"
 import { startedBy, startedMetadata } from "./lib/ownership.ts"
+import { collectPages } from "./lib/paging.ts"
 import { assertDeliverable, policy } from "./lib/policy.ts"
 import { rateLimit } from "./lib/rate.ts"
 import { render } from "./lib/transcript.ts"
@@ -138,7 +139,17 @@ async function api(path: string, method: "GET" | "POST" | "DELETE" = "GET") {
   return text ? JSON.parse(text) : {}
 }
 
-const sessions = (): Promise<SessionLike[]> => api("/api/session").then((body) => body.data ?? [])
+const SESSION_PAGE = 200
+
+// Every session the service knows. Unpaged, /api/session returns only the
+// newest 50 — an older session would be invisible to sessions_list and
+// "not found" to sessions_send.
+const sessions = (): Promise<SessionLike[]> =>
+  collectPages<SessionLike>(
+    (cursor) =>
+      api(`/api/session?limit=${SESSION_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+    SESSION_PAGE,
+  )
 
 // `/api/session/active` returns { data: { [sessionID]: { type: "running" } } }.
 const running = (): Promise<Record<string, unknown>> =>
