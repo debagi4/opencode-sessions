@@ -187,8 +187,10 @@ capable as the agent it runs on — and without a guard, a `plan` session could 
 
 The caller can pick the new session's **model** and **effort**:
 
-- `model` is `provider/id` (`openai/gpt-6.2-sol`), or a bare id when only one provider
-  offers it (`opus`), as `sessions_list` shows it. A `model#effort` suffix also works.
+- `model` is `provider/id` (`openai/gpt-6.2-sol`), the form `sessions_list` shows, so a
+  label can be copied straight across; a `provider/id#effort` suffix also works. The
+  provider matters: the same id can come from several (`openai/gpt-6-luna`,
+  `opencode-go/gpt-6-luna`). A bare id is accepted only when exactly one provider offers it.
 - `effort` is the model's variant — usually `low` … `max`, though models differ in what
   they offer (some have `none` or `thinking`, some have none). Given without `model`, it
   applies to the caller's own model.
@@ -196,8 +198,8 @@ The caller can pick the new session's **model** and **effort**:
   anything is created; an unknown model or unsupported effort is refused with the valid
   choices. With neither, the directory's configured default applies, as before.
 
-Model choice is not policed — it is a cost question, not a permission one. If you want a
-say in it, set `sessions_start` to `ask`.
+Any model, at any effort it offers, can be chosen: the checks only catch names that do
+not exist, so a typo fails loudly instead of silently falling back to the default.
 
 ### Deleting sessions
 

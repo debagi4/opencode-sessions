@@ -97,6 +97,11 @@ describe("model", () => {
     expect(model({ id: "gpt-6.1-sol", variant: "xhigh" })).toBe("gpt-6.1-sol#xhigh")
   })
 
+  it("names the provider, so a model id offered by several providers is unambiguous", () => {
+    expect(model({ providerID: "openai", id: "gpt-6-luna", variant: "high" })).toBe("openai/gpt-6-luna#high")
+    expect(model({ providerID: "opencode-go", id: "gpt-6-luna" })).toBe("opencode-go/gpt-6-luna")
+  })
+
   it("omits the default variant and a missing one", () => {
     expect(model({ id: "gpt-6-luna", variant: "default" })).toBe("gpt-6-luna")
     expect(model({ id: "gpt-6-luna" })).toBe("gpt-6-luna")

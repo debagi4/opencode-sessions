@@ -269,7 +269,7 @@ export default {
       add(TOOL.list, undefined, {
         description:
           "List other OpenCode sessions available for cross-session communication. Returns each " +
-          "session's id, directory, agent, model and effort level (model#effort), how long since it " +
+          "session's id, directory, agent, model and effort level (provider/model#effort), how long since it " +
           'was last active, whether it is running right now, and "started by you" for sessions this ' +
           `one started with ${START} — the only ones ${DELETE} will delete. Titles are ` +
           "auto-generated and often duplicated, so always address a session by id.",
@@ -562,9 +562,10 @@ export default {
             model: {
               type: "string",
               description:
-                "Model as provider/id (e.g. openai/gpt-6.2-sol), or a bare id when only one provider has " +
-                `it, as ${LIST} shows it. A model#effort suffix is accepted. Defaults to the directory's ` +
-                "configured model; an unknown model is refused with the available ones.",
+                `Model as provider/id, the form ${LIST} shows (e.g. openai/gpt-6.2-sol); a ` +
+                "provider/id#effort suffix is accepted. Always give the provider: the same id can come " +
+                "from several providers. Defaults to the directory's configured model; an unknown model " +
+                "is refused with the available ones.",
             },
             effort: {
               type: "string",

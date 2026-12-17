@@ -194,7 +194,7 @@ describe("sessions_start", () => {
       model: { providerID: "openai", id: "gpt-6.2-sol", variant: "xhigh" },
     })
     expect(state.modelQueries).toEqual([workdir])
-    expect(content).toMatch(/with gpt-6.2-sol#xhigh/)
+    expect(content).toMatch(/with openai\/gpt-6.2-sol#xhigh/)
   })
 
   it("waits out the empty model list of a directory the service is still loading", async () => {

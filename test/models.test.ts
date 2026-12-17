@@ -67,6 +67,11 @@ describe("chooseModel", () => {
       /more than one provider — name one of: openai\/gpt-6-luna, opencode-go\/gpt-6-luna/,
     )
     expect(chooseModel({ model: "opencode-go/gpt-6-luna", catalog })?.providerID).toBe("opencode-go")
+    expect(chooseModel({ model: "opencode-go/gpt-6-luna#high", catalog })).toEqual({
+      providerID: "opencode-go",
+      id: "gpt-6-luna",
+      variant: "high",
+    })
   })
 
   it("refuses unknown and disabled models with what is available", () => {

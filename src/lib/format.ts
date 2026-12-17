@@ -25,16 +25,23 @@ export const clamp = (text: string, limit = MESSAGE_CHARS) =>
 
 /**
  * The model a session runs, with its effort level when one is set, in the
- * `model#variant` form OpenCode's own `--model` flag uses. OpenCode stores
- * effort as the model's variant; "default" means none was chosen.
+ * `provider/model#variant` form OpenCode's own `--model` flag uses. OpenCode
+ * stores effort as the model's variant; "default" means none was chosen.
+ *
+ * The provider is kept because the same model id can come from more than one
+ * provider (openai/gpt-6-luna and opencode-go/gpt-6-luna): a label a model may
+ * copy into sessions_start must name exactly one.
  */
-export function model(ref: { readonly id?: string; readonly variant?: string } | undefined) {
+export function model(
+  ref: { readonly id?: string; readonly providerID?: string; readonly variant?: string } | undefined,
+) {
   if (!ref?.id) return undefined
-  return ref.variant && ref.variant !== "default" ? `${ref.id}#${ref.variant}` : ref.id
+  const name = ref.providerID ? `${ref.providerID}/${ref.id}` : ref.id
+  return ref.variant && ref.variant !== "default" ? `${name}#${ref.variant}` : name
 }
 
 /**
- * Where a session is and what is driving it: `directory · agent · model#effort`.
+ * Where a session is and what is driving it: `directory · agent · provider/model#effort`.
  *
  * OpenCode records `agent` on a session only once one is explicitly selected,
  * so an absent agent means the default one — say so rather than printing "?".
@@ -42,7 +49,7 @@ export function model(ref: { readonly id?: string; readonly variant?: string } |
  */
 export function where(session: {
   readonly agent?: string
-  readonly model?: { readonly id?: string; readonly variant?: string }
+  readonly model?: { readonly id?: string; readonly providerID?: string; readonly variant?: string }
   readonly location?: { readonly directory?: string }
 }) {
   return [basename(session.location?.directory ?? ""), session.agent ?? "default agent", model(session.model)]
