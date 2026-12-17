@@ -18,10 +18,10 @@
   "author": "jmfirth",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jmfirth/opencode-messaging.git"
+    "url": "git+https://github.com/jmfirth/opencode-sessions.git"
   },
-  "homepage": "https://github.com/jmfirth/opencode-messaging#readme",
-  "bugs": "https://github.com/jmfirth/opencode-messaging/issues",
+  "homepage": "https://github.com/jmfirth/opencode-sessions#readme",
+  "bugs": "https://github.com/jmfirth/opencode-sessions/issues",
   "type": "module",
   "exports": {
     "./server": "./src/index.ts",

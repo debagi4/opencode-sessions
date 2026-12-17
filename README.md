@@ -42,14 +42,14 @@ options reach the plugin **only** through its own entry in `plugins`.
 <summary>From a checkout instead</summary>
 
 ```bash
-git clone https://github.com/jmfirth/opencode-messaging
-cd opencode-messaging && npm install
+git clone https://github.com/jmfirth/opencode-sessions
+cd opencode-sessions && npm install
 ```
 
 Then point the entry at the checkout:
 
 ```jsonc
-{ "plugins": [{ "package": "file:///absolute/path/to/opencode-messaging", "options": {} }] }
+{ "plugins": [{ "package": "file:///absolute/path/to/opencode-sessions", "options": {} }] }
 ```
 
 OpenCode loads it in place and watches it, so saving a source file reloads the plugin.
