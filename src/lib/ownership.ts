@@ -2,7 +2,7 @@
  * Which session started which.
  *
  * `sessions_start` stamps the new session's own metadata — opaque to OpenCode
- * and durable — with the id of the session that started it. `sessions_remove`
+ * and durable — with the id of the session that started it. `sessions_delete`
  * deletes only sessions the caller started, so an agent can clean up after
  * itself but can never destroy a conversation a person (or another agent)
  * owns. Deletion is irreversible and takes child sessions with it, which is

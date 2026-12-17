@@ -59,9 +59,11 @@ Every tool lives in the `sessions` tool namespace, so the model sees `sessions_<
 | `sessions_send`      | Deliver a message to one independent session                        | `sessions_send`   |
 | `sessions_broadcast` | Deliver the same message to many independent sessions               | `sessions_send`   |
 | `sessions_start`     | Start a persistent, user-visible session and send its first message | `sessions_start`  |
-| `sessions_remove`    | Permanently delete a session this session started                   | `sessions_remove` |
+| `sessions_delete`    | Permanently delete a session this session started                   | `sessions_delete` |
 
-`sessions_start` and `sessions_remove` are registered only with `"start": true`.
+`sessions_start` and `sessions_delete` are registered only with `"start": true`.
+`sessions_broadcast` needs its recipients named in `to`, or `all: true` to reach every
+top-level session in the directory — reaching everyone is a decision, never the default.
 
 Sending never blocks. The message lands in the recipient's inbox, the recipient wakes
 and handles it in its own conversation, and any answer arrives back here as a message —
@@ -73,19 +75,22 @@ user-visible conversations with their own history and priorities. Use OpenCode's
 subagent tool when part of the current task should run in a child session and return a
 result here.
 
-`delivery` controls when a message lands:
+`interrupt` controls when a message lands:
 
-- **`queue`** (default) — when the recipient would otherwise go idle.
-- **`steer`** — at the recipient's next safe turn boundary, interrupting mid-task. For
-  genuinely urgent messages only.
+- **`false`** (default) — when the recipient finishes what it is doing: its whole current
+  run, not just one step.
+- **`true`** — at the recipient's next safe point between steps. A running tool call
+  always finishes first; it is never cut short. For genuinely urgent messages only.
 
-`reply` says whether the sender wants an answer, and the recipient is told so:
+An idle recipient receives the message immediately either way.
 
-- **`requested`** — the sender is asking something.
-- **`optional`** (default) — answer only with something the sender needs.
-- **`none`** — an announcement, or an answer that needs no response.
+`expects_reply` says whether the sender expects an answer, and the recipient is shown it:
 
-Every mode tells the recipient not to send acknowledgements. This is not etiquette:
+- **`yes`** — the sender is asking something.
+- **`if_useful`** (default) — answer only with something the sender needs.
+- **`no`** — an announcement, or an answer that needs no response.
+
+Every value tells the recipient not to send acknowledgements. This is not etiquette:
 when every message ended with an unconditional "to reply, call …", polite models
 answered each other's thanks, and a single broadcast took a round of acknowledgements
 of acknowledgements to settle.
@@ -136,7 +141,7 @@ All optional, in the `options` of the plugin's entry:
 | Option   | Default            | Meaning                                                                           |
 | -------- | ------------------ | --------------------------------------------------------------------------------- |
 | `accept` | `"same-directory"` | Which existing sessions may be messaged: `"any"`, `"same-directory"`, or `"none"` |
-| `start`  | `false`            | Whether to register `sessions_start` and `sessions_remove`                        |
+| `start`  | `false`            | Whether to register `sessions_start` and `sessions_delete`                        |
 | `fanout` | `10`               | Maximum `sessions_broadcast` recipients                                           |
 | `rates`  | see above          | Per-sending-session budgets                                                       |
 
@@ -149,18 +154,18 @@ the consent, and a started session that could not report back would be useless. 
 and has its own permissions because many users will want messaging without
 model-created sessions.
 
-### Removing sessions
+### Deleting sessions
 
-`sessions_remove` deletes permanently, child sessions included, so it is narrow by
+`sessions_delete` deletes permanently, child sessions included, so it is narrow by
 design:
 
-- It removes only sessions the **calling session started** with `sessions_start`. The
+- It deletes only sessions the **calling session started** with `sessions_start`. The
   new session's own metadata records who started it; anything else is refused, so an
   agent can clean up after itself but can never delete a conversation you, or another
   agent, own.
 - It refuses a running session unless called with `force: true`, which interrupts the
   session first.
-- It never removes the calling session.
+- It never deletes the calling session.
 
 ### Permissions
 
@@ -173,7 +178,7 @@ v1 key and is silently ignored):
     { "action": "sessions_read", "resource": "*", "effect": "allow" },
     { "action": "sessions_send", "resource": "*", "effect": "ask" },
     { "action": "sessions_start", "resource": "*", "effect": "ask" },
-    { "action": "sessions_remove", "resource": "*", "effect": "ask" },
+    { "action": "sessions_delete", "resource": "*", "effect": "ask" },
   ],
 }
 ```
@@ -182,7 +187,7 @@ Send and broadcast share the single `sessions_send` action, the way `edit`, `wri
 `apply_patch` share `edit`. This is not tidiness — during development, denying only the
 single-recipient tool left broadcast enabled, the agent reached for it instead, sessions
 answered the same way, and two sessions thrashed. Denying outbound messaging has to deny
-both verbs or it denies nothing. `sessions_start` and `sessions_remove` have their own
+both verbs or it denies nothing. `sessions_start` and `sessions_delete` have their own
 actions because creating and destroying durable state are distinct capabilities, not
 other routes for ordinary sending.
 
@@ -197,7 +202,7 @@ other routes for ordinary sending.
   recipient never runs code that could refuse it. Within one user's service that's
   coherent. It is not a defense against a sender that ignores it. The send-side
   permission actions are the enforceable control.
-- **`reply` is guidance, not a gate.** It shapes what the recipient is told; a model can
+- **`expects_reply` is guidance, not a gate.** It shapes what the recipient is told; a model can
   still choose to answer. The rate limits are the backstop.
 - **`sessions_list` with `all: true`** shows sessions that `sessions_send` will then
   refuse under the default `accept`. That's deliberate: seeing what exists is harmless,

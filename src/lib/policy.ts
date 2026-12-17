@@ -2,7 +2,7 @@
  * Delivery policy, from this plugin's config options.
  *
  *   accept    "same-directory" (default) | "any" | "none"
- *   start     register sessions_start and sessions_remove (default false)
+ *   start     register sessions_start and sessions_delete (default false)
  *   fanout    maximum sessions_broadcast recipients (default 10)
  *
  * `accept` defaults to "same-directory" so an agent cannot reach into work in

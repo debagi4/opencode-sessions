@@ -3,7 +3,7 @@ import {
   envelope,
   isMessageSource,
   provenance,
-  reply,
+  expectsReply,
   replyHint,
   SOURCE,
   unwrap,
@@ -12,10 +12,10 @@ import {
 const context = { sessionID: "ses_abc", agent: "build" }
 
 describe("envelope", () => {
-  it("names the sender, the agent, the sending directory and the reply mode", () => {
+  it("names the sender, the agent, the sending directory and the reply expectation", () => {
     const wrapped = envelope(context, "opencode-messaging", "hello")
     expect(wrapped.split("\n")[0]).toBe(
-      '<session-message from="ses_abc" agent="build" directory="opencode-messaging" reply="optional">',
+      '<session-message from="ses_abc" agent="build" directory="opencode-messaging" expects-reply="if_useful">',
     )
     expect(wrapped.endsWith("</session-message>")).toBe(true)
   })
@@ -25,46 +25,46 @@ describe("envelope", () => {
   })
 
   it("closes with the hint for the requested reply mode", () => {
-    for (const mode of ["requested", "optional", "none"] as const)
+    for (const mode of ["yes", "if_useful", "no"] as const)
       expect(envelope(context, "here", "hi", mode)).toContain(replyHint(mode, "ses_abc"))
   })
 })
 
 describe("replyHint", () => {
   it("names the namespaced send tool and the sender when an answer may be wanted", () => {
-    expect(replyHint("requested", "ses_abc")).toBe(
+    expect(replyHint("yes", "ses_abc")).toBe(
       'The sender asked for a reply. Answer with sessions_send to="ses_abc".',
     )
-    expect(replyHint("optional", "ses_abc")).toContain('sessions_send to="ses_abc"')
+    expect(replyHint("if_useful", "ses_abc")).toContain('sessions_send to="ses_abc"')
   })
 
   // The acknowledgement loop seen in live testing came from an unconditional
   // "To reply, call ..." line; the default must discourage courtesy replies.
   it("discourages acknowledgements by default", () => {
-    expect(replyHint("optional", "ses_abc")).toMatch(/Do not reply just to acknowledge/)
+    expect(replyHint("if_useful", "ses_abc")).toMatch(/Do not reply just to acknowledge/)
   })
 
   it("tells the recipient not to respond when no reply is wanted", () => {
-    const hint = replyHint("none", "ses_abc")
+    const hint = replyHint("no", "ses_abc")
     expect(hint).toMatch(/Do not respond/)
     expect(hint).not.toContain("sessions_send")
   })
 })
 
-describe("reply", () => {
-  it("accepts the three modes and defaults anything else to optional", () => {
-    expect(reply("requested")).toBe("requested")
-    expect(reply("none")).toBe("none")
-    expect(reply("optional")).toBe("optional")
-    expect(reply(undefined)).toBe("optional")
-    expect(reply("yes please")).toBe("optional")
+describe("expectsReply", () => {
+  it("accepts the three values and defaults anything else to if_useful", () => {
+    expect(expectsReply("yes")).toBe("yes")
+    expect(expectsReply("no")).toBe("no")
+    expect(expectsReply("if_useful")).toBe("if_useful")
+    expect(expectsReply(undefined)).toBe("if_useful")
+    expect(expectsReply("requested")).toBe("if_useful")
   })
 })
 
 describe("unwrap", () => {
   it("round-trips a wrapped message in every reply mode", () => {
     const message = "Can you check the migration?"
-    for (const mode of ["requested", "optional", "none"] as const)
+    for (const mode of ["yes", "if_useful", "no"] as const)
       expect(unwrap(envelope(context, "opencode-messaging", message, mode))).toBe(message)
   })
 
@@ -74,7 +74,7 @@ describe("unwrap", () => {
   })
 
   it("strips the reply hint even without the envelope tags", () => {
-    expect(unwrap(`hello\n\n${replyHint("requested", "ses_xyz")}`)).toBe("hello")
+    expect(unwrap(`hello\n\n${replyHint("yes", "ses_xyz")}`)).toBe("hello")
   })
 
   it("leaves unwrapped text alone apart from trimming", () => {
@@ -103,18 +103,18 @@ describe("unwrap", () => {
 })
 
 describe("provenance", () => {
-  it("carries the sender identity, directory and reply mode", () => {
-    expect(provenance(context, { id: "ses_abc", location: { directory: "/w/one" } }, "requested")).toEqual({
+  it("carries the sender identity, directory and reply expectation", () => {
+    expect(provenance(context, { id: "ses_abc", location: { directory: "/w/one" } }, "yes")).toEqual({
       source: SOURCE,
       fromSessionID: "ses_abc",
       fromAgent: "build",
       fromDirectory: "/w/one",
-      reply: "requested",
+      expectsReply: "yes",
     })
   })
 
-  it("falls back to an empty directory and an optional reply", () => {
-    expect(provenance(context, undefined)).toMatchObject({ fromDirectory: "", reply: "optional" })
+  it("falls back to an empty directory and an if_useful reply", () => {
+    expect(provenance(context, undefined)).toMatchObject({ fromDirectory: "", expectsReply: "if_useful" })
   })
 })
 

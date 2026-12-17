@@ -10,7 +10,7 @@ describe("ownership", () => {
     expect(startedMetadata("ses_me")).toEqual({ "opencode-messaging": { startedBy: "ses_me" } })
   })
 
-  // sessions_remove deletes only sessions whose stamp names the caller, so
+  // sessions_delete deletes only sessions whose stamp names the caller, so
   // anything without a well-formed stamp must read as unowned.
   it("treats missing or malformed metadata as not started by anyone", () => {
     expect(startedBy(undefined)).toBeUndefined()

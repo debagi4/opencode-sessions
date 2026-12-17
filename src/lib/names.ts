@@ -20,7 +20,7 @@ export const TOOL = {
   send: "send",
   broadcast: "broadcast",
   start: "start",
-  remove: "remove",
+  delete: "delete",
 } as const
 
 export type ToolName = (typeof TOOL)[keyof typeof TOOL]
@@ -32,7 +32,7 @@ export const PERMISSION = {
   read: toolID(TOOL.read),
   send: toolID(TOOL.send),
   start: toolID(TOOL.start),
-  remove: toolID(TOOL.remove),
+  delete: toolID(TOOL.delete),
 } as const
 
 /**

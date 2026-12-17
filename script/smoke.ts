@@ -156,7 +156,7 @@ async function register(options: Record<string, unknown>) {
 
 const tools = await register({ start: true })
 const MESSAGING = ["sessions_list", "sessions_read", "sessions_send", "sessions_broadcast"]
-const LIFECYCLE = ["sessions_start", "sessions_remove"]
+const LIFECYCLE = ["sessions_start", "sessions_delete"]
 
 await check("setup() registers every tool under the sessions namespace", () => {
   for (const name of [...MESSAGING, ...LIFECYCLE]) assert(tools.has(name), `${name} was not registered`)
@@ -167,7 +167,7 @@ await check("setup() registers every tool under the sessions namespace", () => {
   return [...tools.keys()].join(", ")
 })
 
-await check("start and remove are absent by default", async () => {
+await check("start and delete are absent by default", async () => {
   const defaults = await register({})
   for (const name of MESSAGING) assert(defaults.has(name), `${name} missing without options`)
   for (const name of LIFECYCLE) assert(!defaults.has(name), `${name} was registered without start=true`)
@@ -183,7 +183,7 @@ await check("each tool declares the right permission action", () => {
     sessions_send: "sessions_send",
     sessions_broadcast: "sessions_send",
     sessions_start: "sessions_start",
-    sessions_remove: "sessions_remove",
+    sessions_delete: "sessions_delete",
   }
   for (const [name, action] of Object.entries(expected))
     assert(
@@ -217,21 +217,34 @@ const refuses = (name: string, input: Record<string, unknown>) =>
       )
   })
 
+// Reaching everyone has to be a decision, not the default of a forgotten `to`.
+await check("sessions_broadcast refuses without `to` or all=true", async () => {
+  await tools
+    .get("sessions_broadcast")!
+    .execute({ message: "hi" }, { sessionID: "ses_self", agent: "build" })
+    .then(
+      () => {
+        throw new Error("broadcast went out with no recipients named")
+      },
+      (error: Error) => assert(/needs recipients/.test(error.message), error.message),
+    )
+})
+
 await refuses("sessions_read", { session: "ses_self" })
 await refuses("sessions_send", { to: "ses_self", message: "hi" })
-await refuses("sessions_remove", { session: "ses_self" })
+await refuses("sessions_delete", { session: "ses_self" })
 
 // Ownership is checked against the live session's metadata, so this exercises
 // the real GET: a session this caller did not start must be refused.
-await check("sessions_remove refuses a session the caller did not start", async () => {
+await check("sessions_delete refuses a session the caller did not start", async () => {
   const victim = allSessions[0]
   if (!victim) return "skipped — no sessions"
   await tools
-    .get("sessions_remove")!
+    .get("sessions_delete")!
     .execute({ session: victim.id }, { sessionID: "ses_not_the_starter", agent: "build" })
     .then(
       () => {
-        throw new Error(`removed ${victim.id}!`)
+        throw new Error(`deleted ${victim.id}!`)
       },
       (error: Error) => assert(/not started by this session/.test(error.message), error.message),
     )

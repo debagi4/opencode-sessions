@@ -14,14 +14,17 @@
 import { TOOL, toolID } from "./names.ts"
 import type { SenderContext, SessionLike } from "./types.ts"
 
-/** Whether the sender wants an answer. */
-export type Reply = "requested" | "optional" | "none"
+/**
+ * Whether the sender expects an answer — the `expects_reply` tool input, shown
+ * to the recipient in the envelope under the same name.
+ */
+export type ExpectsReply = "yes" | "if_useful" | "no"
 
-export const REPLIES: readonly Reply[] = ["requested", "optional", "none"]
+export const EXPECTS_REPLY: readonly ExpectsReply[] = ["yes", "if_useful", "no"]
 
-/** Normalises untrusted tool input to a Reply, defaulting to "optional". */
-export const reply = (value: unknown): Reply =>
-  REPLIES.includes(value as Reply) ? (value as Reply) : "optional"
+/** Normalises untrusted tool input, defaulting to "if_useful". */
+export const expectsReply = (value: unknown): ExpectsReply =>
+  EXPECTS_REPLY.includes(value as ExpectsReply) ? (value as ExpectsReply) : "if_useful"
 
 /** metadata.source on every synthetic message this plugin delivers. */
 export const SOURCE = "opencode-messaging"
@@ -30,10 +33,10 @@ export const SOURCE = "opencode-messaging"
 export const isMessageSource = (source: unknown) => source === SOURCE || source === "peer"
 
 /** The closing line that tells the recipient whether, and how, to answer. */
-export function replyHint(mode: Reply, from: string) {
+export function replyHint(mode: ExpectsReply, from: string) {
   const send = toolID(TOOL.send)
-  if (mode === "requested") return `The sender asked for a reply. Answer with ${send} to="${from}".`
-  if (mode === "none") return "No reply expected. Do not respond to this message."
+  if (mode === "yes") return `The sender asked for a reply. Answer with ${send} to="${from}".`
+  if (mode === "no") return "No reply expected. Do not respond to this message."
   return (
     `If the sender needs something from you, answer with ${send} to="${from}". ` +
     "Do not reply just to acknowledge, thank, or confirm."
@@ -41,9 +44,14 @@ export function replyHint(mode: Reply, from: string) {
 }
 
 /** Wraps a message so the recipient knows who sent it and whether to answer. */
-export const envelope = (context: SenderContext, from: string, message: string, mode: Reply = "optional") =>
+export const envelope = (
+  context: SenderContext,
+  from: string,
+  message: string,
+  mode: ExpectsReply = "if_useful",
+) =>
   [
-    `<session-message from="${context.sessionID}" agent="${context.agent}" directory="${from}" reply="${mode}">`,
+    `<session-message from="${context.sessionID}" agent="${context.agent}" directory="${from}" expects-reply="${mode}">`,
     message.trim(),
     "",
     replyHint(mode, context.sessionID),
@@ -54,13 +62,13 @@ export const envelope = (context: SenderContext, from: string, message: string, 
 export const provenance = (
   context: SenderContext,
   self: SessionLike | undefined,
-  mode: Reply = "optional",
+  mode: ExpectsReply = "if_useful",
 ) => ({
   source: SOURCE,
   fromSessionID: context.sessionID,
   fromAgent: context.agent,
   fromDirectory: self?.location?.directory ?? "",
-  reply: mode,
+  expectsReply: mode,
 })
 
 // Every closing line any version of the envelope has carried, matched exactly
